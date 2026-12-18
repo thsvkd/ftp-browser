@@ -1,7 +1,8 @@
 import type { Stats } from 'fs'
-import { cp, lstat, mkdir, open, readdir, rename, rm } from 'fs/promises'
+import { cp, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'fs/promises'
 import { homedir } from 'os'
 import path from 'path'
+import { outermost } from '../transfer/folderPlan'
 import { AgentError, decodeText, TEXT_READ_MAX_BYTES } from './agentOps'
 
 // 이 파일의 경로는 도구 입력 검증(K4: OS 절대경로, `..`·제어문자 없음)을 거친 뒤에 들어온다.
@@ -28,6 +29,40 @@ async function mustBeFree(p: string, action: string): Promise<void> {
   if (await localExists(p)) {
     throw new AgentError('TARGET_EXISTS', `${p} already exists; ${action} never overwrites.`)
   }
+}
+
+/**
+ * 지우거나 옮길 수 없는 위치의 파일 id(`dev:ino`): 홈 폴더와 그 모든 상위 폴더(드라이브 루트 포함). 문자열이 아닌
+ * id로 비교해 대소문자, `/System/Volumes/Data` 같은 별칭, 심볼릭 링크로 돌아간 표기를 모두 같은 폴더로 본다.
+ */
+async function protectedIds(): Promise<Set<string>> {
+  const ids = new Set<string>()
+  const home = homedir()
+  const starts = new Set([path.resolve(home), await realpath(home).catch(() => path.resolve(home))])
+  for (const start of starts) {
+    for (let dir = start; ; dir = path.dirname(dir)) {
+      const st = await stat(dir, { bigint: true }).catch(() => undefined)
+      if (st) ids.add(`${st.dev}:${st.ino}`)
+      if (path.dirname(dir) === dir) break
+    }
+  }
+  return ids
+}
+
+/**
+ * 정규화한 경로를 돌려준다(끝 구분자가 없어 `rm`이 링크를 따라가지 않는다). 홈 폴더나 그 상위 폴더면 설정과
+ * 무관하게 거절한다. 링크는 `lstat`으로 링크 자체를 본다: 링크를 지워도 가리키는 폴더는 남는다.
+ */
+async function refuseProtected(p: string, action: string): Promise<string> {
+  const full = path.resolve(p)
+  const st = await lstat(full, { bigint: true }).catch(() => undefined)
+  if (full === path.parse(full).root || (st && (await protectedIds()).has(`${st.dev}:${st.ino}`))) {
+    throw new AgentError(
+      'INVALID_PATH',
+      `Refusing to ${action} ${p}: it is a drive root, the home folder or a folder that contains it.`
+    )
+  }
+  return full
 }
 
 export async function listLocal(
@@ -72,9 +107,10 @@ export async function createLocalDirectory(dir: string): Promise<void> {
  * 드라이브로의 이동(EXDEV)은 지원하지 않는다. 필요해지면 복사 후 삭제로 바꾼다.
  */
 export async function renameLocal(from: string, to: string): Promise<void> {
-  await mustExist(from)
+  const source = await refuseProtected(from, 'move')
+  await mustExist(source)
   await mustBeFree(to, 'rename')
-  await rename(from, to)
+  await rename(source, to)
 }
 
 /** 파일·폴더(재귀) 복사. 대상이 있으면 TARGET_EXISTS이고, 덮어쓰지도 합치지도 않는다. */
@@ -85,24 +121,18 @@ export async function copyLocal(from: string, to: string): Promise<void> {
 }
 
 /**
- * 영구 삭제. 모든 경로가 있는지 먼저 확인하고 하나라도 없으면 아무것도 지우지 않는다. 드라이브 루트와 홈 폴더는
- * 설정과 무관하게 거절한다. 중지된 호출은 다음 항목을 지우지 않는다.
+ * 영구 삭제. 모든 경로가 있는지 먼저 확인하고 하나라도 없으면 아무것도 지우지 않는다. 홈 폴더와 그 상위 폴더,
+ * 드라이브 루트는 설정과 무관하게 거절한다. 다른 대상 안에 든 경로는 바깥 것만 지운다(원격 삭제와 같다).
+ * 중지된 호출은 다음 항목을 지우지 않는다.
  */
 export async function deleteLocal(paths: string[], stopped?: () => boolean): Promise<number> {
-  const home = path.resolve(homedir())
-  const refused = paths.find((p) => {
-    const full = path.resolve(p)
-    return full === path.parse(full).root || full === home
-  })
-  if (refused) {
-    throw new AgentError(
-      'INVALID_PATH',
-      `Refusing to delete ${refused}: it is a drive root or the home folder.`
-    )
-  }
-  for (const p of paths) await mustExist(p)
+  const targets = outermost(
+    await Promise.all(paths.map((p) => refuseProtected(p, 'delete'))),
+    path.sep
+  )
+  for (const p of targets) await mustExist(p)
   let deleted = 0
-  for (const p of paths) {
+  for (const p of targets) {
     if (stopped?.()) throw new AgentError('STOPPED_BY_USER', 'The user stopped this call.')
     await rm(p, { recursive: true })
     deleted++
@@ -110,13 +140,69 @@ export async function deleteLocal(paths: string[], stopped?: () => boolean): Pro
   return deleted
 }
 
+/**
+ * 읽기를 거절하는 홈 아래 위치(소문자, `/` 구분). 비밀·토큰·세션이 든 곳이다. 첫 구성요소가 `.claude`로
+ * 시작하는 것(`.claude`, `.claude.json`)도 거절한다.
+ */
+const SENSITIVE_UNDER_HOME = [
+  '.ssh',
+  '.aws',
+  '.gnupg',
+  '.config',
+  '.netrc',
+  '.docker',
+  '.codex',
+  '.mozilla',
+  'library/keychains',
+  'library/cookies',
+  'library/safari',
+  'library/application support/google',
+  'library/application support/bravesoftware',
+  'library/application support/microsoft edge',
+  'library/application support/firefox',
+  'library/application support/arc',
+  'appdata'
+]
+
+/** `child`가 `root`이거나 그 안인가(대소문자를 가리지 않는다: macOS·Windows 기본 디스크) */
+const isInside = (child: string, root: string): boolean => {
+  const c = child.toLowerCase()
+  const r = root.toLowerCase()
+  return c === r || c.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
+}
+
+/** 링크를 풀어 가리키는 실제 위치가 비밀이 든 곳이면 거절한다(`extra`: 앱 데이터 폴더 등 호출자가 정한 곳). */
+async function refuseSensitiveRead(file: string, extra: string[]): Promise<void> {
+  const real = await realpath(file)
+  const home = await realpath(homedir()).catch(() => path.resolve(homedir()))
+  const rel = path.relative(home, real).toLowerCase().split(path.sep).join('/')
+  const insideHome = !rel.startsWith('..') && !path.isAbsolute(rel)
+  const hit =
+    (insideHome &&
+      (rel.split('/')[0].startsWith('.claude') ||
+        SENSITIVE_UNDER_HOME.some((s) => rel === s || rel.startsWith(`${s}/`)))) ||
+    (await Promise.all(extra.map((e) => realpath(e).catch(() => path.resolve(e))))).some((e) =>
+      isInside(real, e)
+    )
+  if (hit) {
+    throw new AgentError(
+      'FORBIDDEN',
+      `${file} is in a protected location that can hold secrets; it is never read.`
+    )
+  }
+}
+
 export async function readLocalText(
-  file: string
+  file: string,
+  protectedPaths: string[] = []
 ): Promise<{ text: string; size: number; truncated: boolean }> {
-  const st = await mustExist(file)
-  if (!st.isFile()) throw new AgentError('INVALID_PATH', `${file} is not a file.`)
+  await mustExist(file)
+  await refuseSensitiveRead(file, protectedPaths)
+  // 먼저 열고 연 파일을 확인한다: 확인 뒤 FIFO로 바뀌면 open이 영원히 막힌다
   const handle = await open(file, 'r')
   try {
+    const st = await handle.stat()
+    if (!st.isFile()) throw new AgentError('INVALID_PATH', `${file} is not a file.`)
     const buffer = Buffer.alloc(Math.min(st.size, TEXT_READ_MAX_BYTES))
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
     return decodeText(buffer.subarray(0, bytesRead), st.size)

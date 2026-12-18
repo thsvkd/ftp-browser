@@ -12,18 +12,31 @@ import {
   type Harness
 } from './__fixtures__/agentHarness'
 import { TEXT_READ_MAX_BYTES } from './agentOps'
+import { classifyCall } from './riskPolicy'
 
 let h: Harness
 let client: Client
 let tmp: string
+/** 이 테스트의 홈 폴더(tmp 안). 삭제·읽기 보호를 실제 홈이 아닌 이 가짜 홈에서 시험한다. */
+let home: string
+let savedEnv: Record<string, string | undefined>
 
 beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'local-ops-'))
+  home = path.join(await fs.realpath(tmp), 'fakehome')
+  await fs.mkdir(home)
+  savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  process.env.HOME = home
+  process.env.USERPROFILE = home
   h = createHarness({ audience: 'builtin' })
   client = await connectClient(h.deps)
 })
 
 afterEach(async () => {
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
   await client.close()
   h.db.close()
   await fs.rm(tmp, { recursive: true, force: true })
@@ -68,6 +81,7 @@ describe('local path rules', () => {
       await call(client, 'local_list_directory', { path: tmp })
     )
     expect(listed.entries.map((e) => [e.name, e.type])).toEqual([
+      ['fakehome', 'directory'],
       ['sub', 'directory'],
       ['a.txt', 'file'],
       ['b.txt', 'file']
@@ -118,13 +132,82 @@ describe('local_delete', () => {
     expect(await exists(at('one'))).toBe(false)
   })
 
-  it('refuses a drive root and the home folder', async () => {
+  it('refuses a drive root, the home folder and every folder above it', async () => {
     // covers: Test-1412
-    for (const target of [path.parse(tmp).root, os.homedir()]) {
+    await fs.writeFile(path.join(home, 'keep.txt'), 'k')
+    const above = [path.dirname(home), path.dirname(path.dirname(home))]
+    for (const target of [path.parse(tmp).root, os.homedir(), ...above]) {
       const result = await call(client, 'local_delete', { paths: [target] })
       expect(textOf(result), target).toMatch(/^INVALID_PATH/)
     }
-    expect(await exists(os.homedir())).toBe(true)
+    expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
+  })
+
+  it('refuses the home folder under another spelling of the same folder', async () => {
+    // covers: Test-1412
+    await fs.writeFile(path.join(home, 'keep.txt'), 'k')
+    // macOS의 /var → /private/var 같은 별칭: 이름은 다르지만 같은 폴더다(파일 id로 비교한다)
+    const alias = at('fakehome')
+    expect((await fs.stat(alias, { bigint: true })).ino).toBe(
+      (await fs.stat(home, { bigint: true })).ino
+    )
+    const result = await call(client, 'local_delete', { paths: [alias] })
+    expect(textOf(result)).toMatch(/^INVALID_PATH/)
+    expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
+  })
+
+  it.runIf(process.platform === 'darwin')(
+    'refuses the home folder spelled in another letter case on a case-insensitive disk',
+    async () => {
+      // covers: Test-1412
+      await fs.writeFile(path.join(home, 'keep.txt'), 'k')
+      // 대소문자를 가리는 디스크에서는 대문자 표기도 같은 폴더다. 가리는 디스크면 이 케이스는 해당 없다.
+      if (!(await exists(home.toUpperCase()))) return
+      const result = await call(client, 'local_delete', { paths: [home.toUpperCase()] })
+      expect(textOf(result)).toMatch(/^INVALID_PATH/)
+      expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
+    }
+  )
+
+  it('rejects a trailing separator so a link to a folder is never followed', async () => {
+    // covers: Test-1412
+    await fs.writeFile(path.join(home, 'keep.txt'), 'k')
+    const link = at('home-link')
+    await fs.symlink(home, link)
+    for (const target of [`${link}${path.sep}`, `${home}${path.sep}`]) {
+      const result = await call(client, 'local_delete', { paths: [target] })
+      expect(result.isError, target).toBe(true)
+      expect(textOf(result), target).toMatch(/absolute local path/)
+    }
+    // 링크 자체를 지우는 것은 링크가 가리키는 폴더를 건드리지 않는다
+    expect(dataOf(await call(client, 'local_delete', { paths: [link] }))).toEqual({ deleted: 1 })
+    expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
+  })
+
+  it('deletes only the outermost of nested paths and does not fail after the folder is gone', async () => {
+    // covers: Test-1412
+    await fs.mkdir(at('work', 'x'), { recursive: true })
+    await fs.writeFile(at('work', 'x', 'a'), 'a')
+
+    const result = await call(client, 'local_delete', {
+      paths: [at('work', 'x'), at('work', 'x', 'a'), at('work', 'x')]
+    })
+
+    expect(dataOf(result)).toEqual({ deleted: 1 })
+    expect(await exists(at('work', 'x'))).toBe(false)
+    expect(await exists(at('work'))).toBe(true)
+  })
+})
+
+describe('local_rename safety', () => {
+  it('refuses to move the home folder or a folder above it', async () => {
+    // covers: Test-1412
+    for (const from of [home, path.dirname(home)]) {
+      const result = await call(client, 'local_rename', { from, to: at('elsewhere') })
+      expect(textOf(result), from).toMatch(/^INVALID_PATH/)
+    }
+    expect(await exists(home)).toBe(true)
+    expect(await exists(at('elsewhere'))).toBe(false)
   })
 })
 
@@ -153,5 +236,74 @@ describe('local_read_text_file', () => {
     expect(textOf(await call(client, 'local_read_text_file', { path: tmp }))).toMatch(
       /^INVALID_PATH/
     )
+  })
+})
+
+describe('local_read_text_file protection', () => {
+  const sensitive = [
+    ['.ssh', 'id_ed25519'],
+    ['.aws', 'credentials'],
+    ['.gnupg', 'key'],
+    ['.config', 'app.json'],
+    ['.codex', 'auth.json'],
+    ['.docker', 'config.json'],
+    ['.claude', 'settings.json'],
+    ['Library', 'Keychains', 'login.keychain-db'],
+    ['Library', 'Application Support', 'Google', 'Chrome', 'Default', 'Cookies']
+  ]
+
+  it('refuses the folders that hold secrets under home, whatever the settings', async () => {
+    // covers: Test-1413
+    for (const parts of sensitive) {
+      await fs.mkdir(path.join(home, ...parts.slice(0, -1)), { recursive: true })
+      await fs.writeFile(path.join(home, ...parts), 'secret')
+    }
+    await fs.writeFile(path.join(home, '.netrc'), 'secret')
+    await fs.writeFile(path.join(home, '.claude.json'), 'secret')
+    await fs.writeFile(path.join(home, 'notes.txt'), 'fine')
+
+    const files = [
+      ...sensitive.map((parts) => path.join(home, ...parts)),
+      ...['.netrc', '.claude.json'].map((n) => path.join(home, n))
+    ]
+    for (const file of files) {
+      const result = await call(client, 'local_read_text_file', { path: file })
+      expect(textOf(result), file).toMatch(/^FORBIDDEN/)
+    }
+    expect(
+      dataOf(await call(client, 'local_read_text_file', { path: path.join(home, 'notes.txt') }))
+    ).toMatchObject({ text: 'fine' })
+  })
+
+  it('refuses a link that points into a protected folder, and the app data folder', async () => {
+    // covers: Test-1413
+    await fs.mkdir(path.join(home, '.ssh'))
+    await fs.writeFile(path.join(home, '.ssh', 'id'), 'secret')
+    await fs.symlink(path.join(home, '.ssh', 'id'), at('innocent.txt'))
+    const appData = at('app-data')
+    await fs.mkdir(appData)
+    await fs.writeFile(path.join(appData, 'token'), 'secret')
+    const guarded = createHarness({ audience: 'builtin', protectedPaths: [appData] })
+    const guardedClient = await connectClient(guarded.deps)
+
+    expect(
+      textOf(await call(client, 'local_read_text_file', { path: at('innocent.txt') }))
+    ).toMatch(/^FORBIDDEN/)
+    expect(
+      textOf(
+        await call(guardedClient, 'local_read_text_file', { path: path.join(appData, 'token') })
+      )
+    ).toMatch(/^FORBIDDEN/)
+    await guardedClient.close()
+    guarded.db.close()
+  })
+
+  it('rates a local read as an upload because the contents go to the model', async () => {
+    // covers: Test-1413
+    const description = (await client.listTools()).tools.find(
+      (t) => t.name === 'local_read_text_file'
+    )!.description!
+    expect(description.split('\n')[0]).toMatch(/^\[RISK: sends the contents of a local file/)
+    expect(await classifyCall('local_read_text_file', { path: at('x') }, h.deps)).toBe('upload')
   })
 })

@@ -182,6 +182,8 @@ app.whenReady().then(() => {
     previews: createThumbnailPreviewer(registry, generator, cacheManager),
     jobs: createJobTracker(hub, operationManager),
     activity,
+    // 접속 토큰이 든 앱 데이터 폴더는 에이전트가 읽지 못한다
+    protectedPaths: [app.getPath('userData')],
     onSession: (event) => {
       if (!win.isDestroyed()) win.webContents.send('agent:session', event)
     }

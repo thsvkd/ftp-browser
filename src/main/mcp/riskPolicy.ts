@@ -30,7 +30,8 @@ export const RISK_OF: Record<string, StaticRisk> = {
   local_rename: 'write',
   local_copy: 'write',
   local_delete: 'delete',
-  local_read_text_file: 'read',
+  // 읽은 내용이 모델로 나간다: 파일이 기기를 떠나는 업로드와 같은 단계다
+  local_read_text_file: 'upload',
   read_text_file: 'read',
   search: 'read',
   copy_between_servers: 'upload',

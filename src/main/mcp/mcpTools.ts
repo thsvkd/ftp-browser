@@ -1,4 +1,4 @@
-import { isAbsolute, posix } from 'path'
+import { isAbsolute, parse, posix } from 'path'
 import { McpServer, type CallToolResult, type ToolAnnotations } from '@modelcontextprotocol/server'
 import * as z from 'zod/v4'
 import { MAX_IMAGE_SIZE_BYTES, THUMBNAIL_SIZE } from '@shared/constants'
@@ -48,6 +48,8 @@ export interface McpToolDeps extends ops.AgentDeps {
   track?(ids: string[]): void
   /** 도구를 부르는 쪽. `builtin`(앱 안 에이전트)만 `get_ui_context`를 본다. 기본은 외부 에이전트다. */
   audience?: 'builtin' | 'external'
+  /** `local_read_text_file`이 읽지 않는 폴더(앱 데이터 폴더: 접속 토큰이 있다). 홈 아래 민감한 곳은 늘 거절한다. */
+  protectedPaths?: string[]
   /** 사용자가 창에서 보는 것(`get_ui_context`). 4단계에서 렌더러가 채운다. */
   uiContext?: Pick<UiContextStore, 'get'>
 }
@@ -127,6 +129,7 @@ const NEXT: Record<string, string> = {
   BUSY: 'Wait for the running jobs with wait_for_jobs (the user can cancel them in the app).',
   AMBIGUOUS: 'Pass server with one of the user@host:port keys listed.',
   STOPPED_BY_USER: 'Do not retry; tell the user and wait for instructions.',
+  FORBIDDEN: 'Do not try another way to read it; tell the user.',
   TOO_LARGE:
     'Download the file with download, then read the part you need with local_read_text_file.',
   NOT_TEXT: 'Download the file with download instead of reading it as text.',
@@ -169,21 +172,21 @@ const remotePath = z
  * 로컬 경로는 이 OS의 절대경로만, 제어문자와 `..` 세그먼트(`/`·`\` 모두) 없이(K4).
  * `\\host\share`·`//host` 같은 네트워크 경로도 거절한다: Windows에서 stat만으로 SMB 접속이 열려 NTLM 해시가 나간다.
  */
-const localPath = z
-  .string()
-  .refine(
-    (p) =>
-      isAbsolute(p) &&
-      !/^[\\/]{2}/.test(p) &&
-      !/\p{Cc}/u.test(p) &&
-      !p.split(/[\\/]/).includes('..'),
-    {
-      message:
-        "Use an absolute local path without '..' segments, e.g. /home/me/Downloads or " +
-        'C:\\Users\\me\\Downloads. Paths cannot contain control characters or be network ' +
-        'paths starting with \\\\ or //.'
-    }
-  )
+const localPath = z.string().refine(
+  (p) =>
+    isAbsolute(p) &&
+    !/^[\\/]{2}/.test(p) &&
+    // 끝 구분자는 링크를 가리키는 경로에서 rm이 링크 대신 그 대상을 따라가게 한다. 드라이브 루트만 허용한다.
+    (p === parse(p).root || !/[\\/]$/.test(p)) &&
+    !/\p{Cc}/u.test(p) &&
+    !p.split(/[\\/]/).includes('..'),
+  {
+    message:
+      "Use an absolute local path without '..' segments, e.g. /home/me/Downloads or " +
+      'C:\\Users\\me\\Downloads. Paths cannot contain control characters, end with a path ' +
+      'separator (except a drive root) or be network paths starting with \\\\ or //.'
+  }
+)
 
 /** 호출당 경로 100개 상한(K4) */
 const pathList = <T extends z.ZodType>(item: T, max = 100): z.ZodArray<T> =>
@@ -667,12 +670,15 @@ const TOOLS = [
   tool({
     name: 'local_read_text_file',
     builtinOnly: true,
+    riskLine: '[RISK: sends the contents of a local file to the model]',
     description:
       `Read a text file on this computer (UTF-8). Returns at most ${TEXT_READ_MAX_BYTES} bytes: ` +
-      '`truncated: true` means the file is longer. Binary files give NOT_TEXT.',
+      '`truncated: true` means the file is longer. Binary files give NOT_TEXT. Folders that hold ' +
+      "secrets (~/.ssh, ~/.aws, ~/.config, browser profiles, this app's data) give FORBIDDEN. " +
+      'The contents reach the model, so read only what the user asked about.',
     input: z.object({ path: localPath.describe('Absolute local file') }),
-    async run({ path }) {
-      return jsonResult({ path, ...(await local.readLocalText(path)) })
+    async run({ path }, deps) {
+      return jsonResult({ path, ...(await local.readLocalText(path, deps.protectedPaths)) })
     }
   }),
 
