@@ -13,6 +13,7 @@ import {
 } from './__fixtures__/agentHarness'
 import { TEXT_READ_MAX_BYTES } from './agentOps'
 import { classifyCall } from './riskPolicy'
+import { copyLocal, listLocal } from './localOps'
 
 let h: Harness
 let client: Client
@@ -305,5 +306,37 @@ describe('local_read_text_file protection', () => {
     )!.description!
     expect(description.split('\n')[0]).toMatch(/^\[RISK: sends the contents of a local file/)
     expect(await classifyCall('local_read_text_file', { path: at('x') }, h.deps)).toBe('upload')
+  })
+})
+
+describe('local folders and stopped calls', () => {
+  it('treats a link to a folder as an existing folder and a broken link as a name clash', async () => {
+    // covers: Test-1411
+    await fs.mkdir(at('real'))
+    await fs.symlink(at('real'), at('link'))
+    await fs.symlink(at('nowhere'), at('broken'))
+
+    expect(dataOf(await call(client, 'local_create_directory', { path: at('link') }))).toEqual({
+      created: at('link')
+    })
+    expect(textOf(await call(client, 'local_create_directory', { path: at('broken') }))).toMatch(
+      /^TARGET_EXISTS/
+    )
+  })
+
+  it('a stopped listing or copy does no further work', async () => {
+    // covers: Test-1411
+    await fs.mkdir(at('src'))
+    await fs.writeFile(at('src', 'a'), 'a')
+    await fs.writeFile(at('src', 'b'), 'b')
+    const stopped = (): boolean => true
+
+    await expect(listLocal(at('src'), '', 10, stopped)).rejects.toMatchObject({
+      code: 'STOPPED_BY_USER'
+    })
+    await expect(copyLocal(at('src'), at('dst'), stopped)).rejects.toMatchObject({
+      code: 'STOPPED_BY_USER'
+    })
+    expect(await exists(at('dst', 'b'))).toBe(false)
   })
 })

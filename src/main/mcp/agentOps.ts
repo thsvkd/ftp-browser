@@ -522,9 +522,10 @@ export async function searchRemote(
   let scanned = 0
   let unreadable = 0
   let limitReached = false
+  let dropped = false
   for (let next = queue.shift(); next && !limitReached; next = queue.shift()) {
     const [dir, depth] = next
-    if (++scanned > MAX_SEARCH_DIRS) break
+    scanned++
     let entries: FtpFileEntry[]
     try {
       entries = (await lister.list(dir)).entries
@@ -544,10 +545,14 @@ export async function searchRemote(
         const { type, size, modifiedAt } = entry
         matches.push({ path, type, size, modifiedAt })
       }
-      if (entry.type === 'directory' && depth < maxDepth) queue.push([path, depth + 1])
+      if (entry.type === 'directory' && depth < maxDepth) {
+        // 읽을 폴더 수에 상한이 있으므로 그보다 많이 쌓지 않는다(폴더가 아주 많은 서버에서 메모리를 지킨다)
+        if (scanned + queue.length < MAX_SEARCH_DIRS) queue.push([path, depth + 1])
+        else dropped = true
+      }
     }
   }
-  return { matches, limitReached: limitReached || scanned > MAX_SEARCH_DIRS, unreadable }
+  return { matches, limitReached: limitReached || dropped, unreadable }
 }
 
 export async function chmodRemote(

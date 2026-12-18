@@ -601,8 +601,9 @@ const TOOLS = [
       nameContains: z.string().default('').describe('Case-insensitive part of the name'),
       limit: z.number().int().min(1).max(500).default(100)
     }),
-    async run({ path, nameContains, limit }) {
-      return jsonResult({ path, ...(await local.listLocal(path, nameContains, limit)) })
+    async run({ path, nameContains, limit }, deps) {
+      const stopped = (): boolean => deps.stopped?.() === true
+      return jsonResult({ path, ...(await local.listLocal(path, nameContains, limit, stopped)) })
     }
   }),
 
@@ -610,8 +611,8 @@ const TOOLS = [
     name: 'local_create_directory',
     builtinOnly: true,
     description:
-      'Create a folder, and any missing parent folders, on this computer. An existing folder is ' +
-      'fine; a file with that name gives TARGET_EXISTS.',
+      'Create a folder, and any missing parent folders, on this computer. An existing folder (or a ' +
+      'link to one) is fine; a file with that name gives TARGET_EXISTS.',
     input: z.object({ path: localPath.describe('Absolute path of the new folder') }),
     async run({ path }) {
       await local.createLocalDirectory(path)
@@ -646,8 +647,8 @@ const TOOLS = [
       from: localPath.describe('Absolute path of the existing file or folder'),
       to: localPath.describe('Absolute path of the copy')
     }),
-    async run({ from, to }) {
-      await local.copyLocal(from, to)
+    async run({ from, to }, deps) {
+      await local.copyLocal(from, to, () => deps.stopped?.() === true)
       return jsonResult({ copied: { from, to } })
     }
   }),

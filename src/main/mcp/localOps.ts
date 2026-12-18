@@ -65,10 +65,15 @@ async function refuseProtected(p: string, action: string): Promise<string> {
   return full
 }
 
+const haltIfStopped = (stopped?: () => boolean): void => {
+  if (stopped?.()) throw new AgentError('STOPPED_BY_USER', 'The user stopped this call.')
+}
+
 export async function listLocal(
   dir: string,
   nameContains: string,
-  limit: number
+  limit: number,
+  stopped?: () => boolean
 ): Promise<{
   total: number
   entries: Array<{ name: string; type: string; size: number; modifiedAt: string }>
@@ -79,6 +84,7 @@ export async function listLocal(
   const needle = nameContains.toLowerCase()
   const rows: Array<{ name: string; type: string; size: number; modifiedAt: string }> = []
   for (const name of await readdir(dir)) {
+    haltIfStopped(stopped)
     if (!name.toLowerCase().includes(needle)) continue
     // 읽을 수 없는 항목은 목록에서 뺀다(LocalFileSystem.list와 같다)
     const st = await lstat(path.join(dir, name)).catch(() => undefined)
@@ -96,8 +102,12 @@ export async function listLocal(
 
 export async function createLocalDirectory(dir: string): Promise<void> {
   const st = await statOrUndefined(dir)
-  if (st && !st.isDirectory()) {
-    throw new AgentError('TARGET_EXISTS', `${dir} already exists as a file.`)
+  // 폴더를 가리키는 링크는 있는 폴더로 본다. 끊어진 링크와 파일은 이름이 이미 쓰이는 것이다.
+  const isFolder = st?.isSymbolicLink()
+    ? (await stat(dir).catch(() => undefined))?.isDirectory() === true
+    : st?.isDirectory()
+  if (st && !isFolder) {
+    throw new AgentError('TARGET_EXISTS', `${dir} already exists and is not a folder.`)
   }
   await mkdir(dir, { recursive: true })
 }
@@ -114,10 +124,19 @@ export async function renameLocal(from: string, to: string): Promise<void> {
 }
 
 /** 파일·폴더(재귀) 복사. 대상이 있으면 TARGET_EXISTS이고, 덮어쓰지도 합치지도 않는다. */
-export async function copyLocal(from: string, to: string): Promise<void> {
+export async function copyLocal(from: string, to: string, stopped?: () => boolean): Promise<void> {
   await mustExist(from)
   await mustBeFree(to, 'copy')
-  await cp(from, to, { recursive: true, errorOnExist: true, force: false })
+  await cp(from, to, {
+    recursive: true,
+    errorOnExist: true,
+    force: false,
+    // 중지된 호출은 다음 항목을 복사하지 않는다. 이미 복사한 항목은 남는다.
+    filter: () => {
+      haltIfStopped(stopped)
+      return true
+    }
+  })
 }
 
 /**
@@ -133,7 +152,7 @@ export async function deleteLocal(paths: string[], stopped?: () => boolean): Pro
   for (const p of targets) await mustExist(p)
   let deleted = 0
   for (const p of targets) {
-    if (stopped?.()) throw new AgentError('STOPPED_BY_USER', 'The user stopped this call.')
+    haltIfStopped(stopped)
     await rm(p, { recursive: true })
     deleted++
   }
