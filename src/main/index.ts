@@ -184,6 +184,17 @@ app.whenReady().then(() => {
     activity,
     // 접속 토큰이 든 앱 데이터 폴더는 에이전트가 읽지 못한다
     protectedPaths: [app.getPath('userData')],
+    // 내장 에이전트가 바꿔도 되는 기본 폴더. 사용자가 더하는 폴더(`agent.allowedFolders`)는 설정 화면(4단계)이 채운다.
+    allowedRoots: () =>
+      (['documents', 'downloads', 'desktop', 'pictures', 'videos', 'music'] as const).flatMap(
+        (name) => {
+          try {
+            return [app.getPath(name)]
+          } catch {
+            return []
+          }
+        }
+      ),
     onSession: (event) => {
       if (!win.isDestroyed()) win.webContents.send('agent:session', event)
     }

@@ -12,7 +12,7 @@ import { TEXT_READ_MAX_BYTES } from './agentOps'
 import { clientName, type ActivityCall, type AgentActivity } from './agentActivity'
 import { savedOf, targetSession } from './agentTarget'
 import * as local from './localOps'
-import { localGuard, skippingFs } from './localPolicy'
+import { localGuard, skippingFs, type LocalGuard } from './localPolicy'
 import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
 import type { UiContextStore } from './uiContext'
 import type { JobTracker } from './jobTracker'
@@ -51,6 +51,11 @@ export interface McpToolDeps extends ops.AgentDeps {
   audience?: 'builtin' | 'external'
   /** `local_read_text_file`이 읽지 않는 폴더(앱 데이터 폴더: 접속 토큰이 있다). 홈 아래 민감한 곳은 늘 거절한다. */
   protectedPaths?: string[]
+  /**
+   * 내장 에이전트가 바꿔도 되는 로컬 폴더(문서·다운로드 …). 쓰기 계열은 이 안과 사용자가 탭에서 연 로컬 폴더에서만
+   * 된다. 사용자가 더하는 폴더는 4단계의 설정 `agent.allowedFolders`가 채운다.
+   */
+  allowedRoots?(): string[]
   /** 사용자가 창에서 보는 것(`get_ui_context`). 4단계에서 렌더러가 채운다. */
   uiContext?: Pick<UiContextStore, 'get'>
 }
@@ -171,7 +176,7 @@ const remotePath = z
   )
 
 /**
- * 로컬 경로는 이 OS의 절대경로만, 제어문자·눈에 안 보이는 서식 문자(방향 바꿈, 폭 없는 공백)와 `..` 세그먼트(`/`·`\`
+ * 로컬 경로는 이 OS의 절대경로만, 제어문자·눈에 안 보이는 서식 문자(방향 바꿈, 폭 없는 공백; 글자를 잇는 ZWJ·ZWNJ는 허용)와 `..` 세그먼트(`/`·`\`
  * 모두) 없이(K4). 끝 구분자는 허용한다: 모델이 흔히 붙이고, 로컬 도구는 모두 `path.resolve`한 경로로 일한다.
  * `\\host\share`·`//host` 같은 네트워크 경로도 거절한다: Windows에서 stat만으로 SMB 접속이 열려 NTLM 해시가 나간다.
  */
@@ -181,7 +186,7 @@ const localPath = z
     (p) =>
       isAbsolute(p) &&
       !/^[\\/]{2}/.test(p) &&
-      !/[\p{Cc}\p{Cf}]/u.test(p) &&
+      !/[\p{Cc}\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/u.test(p) &&
       !p.split(/[\\/]/).includes('..'),
     {
       message:
@@ -190,6 +195,13 @@ const localPath = z
         'characters or be network paths starting with \\\\ or //.'
     }
   )
+
+/** 내장 에이전트의 로컬 경로 정책: 허용 폴더는 호출 시점에 읽는다(사용자가 탭을 옮기면 바뀐다). */
+const guardOf = (deps: McpToolDeps): LocalGuard =>
+  localGuard(deps.protectedPaths, () => {
+    const ui = deps.uiContext?.get()?.active
+    return [...(deps.allowedRoots?.() ?? []), ...(ui?.kind === 'local' ? [ui.path] : [])]
+  })
 
 /** 호출당 경로 100개 상한(K4) */
 const pathList = <T extends z.ZodType>(item: T, max = 100): z.ZodArray<T> =>
@@ -540,10 +552,24 @@ const TOOLS = [
       server: targetServer
     }),
     async run({ remotePaths, localDir, server }, deps) {
-      // 내장 에이전트가 받을 곳은 구역(홈의 점 폴더, 시스템 폴더, .git/hooks …)일 수 없다
-      if (deps.audience === 'builtin')
-        await localGuard(deps.protectedPaths).check(localDir, 'plain')
-      const started = await ops.download(deps, remotePaths, localDir, server)
+      // 내장 에이전트는 허용 폴더에만 받고, 받을 파일마다 구역(홈의 점 폴더, `.git` …)이 아닌지 본다. 원격 이름은 믿지 않는다.
+      const guard = deps.audience === 'builtin' ? guardOf(deps) : undefined
+      await guard?.check(localDir, 'dest')
+      const started = await ops.download(
+        deps,
+        remotePaths,
+        localDir,
+        server,
+        guard &&
+          (async (p) => {
+            if (await guard.destZone(p)) {
+              throw new ops.AgentError(
+                'FORBIDDEN',
+                `Refusing to download: ${p} would be written in a protected location (a hidden config folder or a .git folder). Ask the user to do this in the file manager.`
+              )
+            }
+          })
+      )
       deps.track?.(started.ids)
       return transferResult(deps, started)
     }
@@ -566,7 +592,7 @@ const TOOLS = [
     }),
     async run({ localPaths, remoteDir, overwrite, server }, deps) {
       // 내장 에이전트는 구역과 비밀 이름의 파일을 올리지 못한다: 직접 가리키면 거절하고, 폴더 안의 것은 건너뛴다
-      const guard = deps.audience === 'builtin' ? localGuard(deps.protectedPaths) : undefined
+      const guard = deps.audience === 'builtin' ? guardOf(deps) : undefined
       const skipped: Array<{ path: string; reason: string }> = []
       if (guard) for (const p of localPaths) await guard.check(p, 'export')
       const planDeps = guard ? { ...deps, localFs: skippingFs(deps.localFs, guard, skipped) } : deps
@@ -616,7 +642,7 @@ const TOOLS = [
     }),
     async run({ path, nameContains, limit }, deps) {
       const stopped = (): boolean => deps.stopped?.() === true
-      const guard = localGuard(deps.protectedPaths)
+      const guard = guardOf(deps)
       return jsonResult({
         path,
         ...(await local.listLocal(guard, path, nameContains, limit, stopped))
@@ -632,7 +658,7 @@ const TOOLS = [
       'link to one) is fine; a file with that name gives TARGET_EXISTS.',
     input: z.object({ path: localPath.describe('Absolute path of the new folder') }),
     async run({ path }, deps) {
-      await local.createLocalDirectory(localGuard(deps.protectedPaths), path)
+      await local.createLocalDirectory(guardOf(deps), path)
       return jsonResult({ created: path })
     }
   }),
@@ -649,7 +675,7 @@ const TOOLS = [
       to: localPath.describe('Absolute new path')
     }),
     async run({ from, to }, deps) {
-      await local.renameLocal(localGuard(deps.protectedPaths), from, to)
+      await local.renameLocal(guardOf(deps), from, to)
       return jsonResult({ renamed: { from, to } })
     }
   }),
@@ -668,7 +694,7 @@ const TOOLS = [
     }),
     async run({ from, to }, deps) {
       const skipped = await local.copyLocal(
-        localGuard(deps.protectedPaths),
+        guardOf(deps),
         from,
         to,
         () => deps.stopped?.() === true
@@ -687,11 +713,7 @@ const TOOLS = [
       'deleted if any path is missing.',
     input: z.object({ paths: pathList(localPath).describe('Absolute paths to delete') }),
     async run({ paths }, deps) {
-      const deleted = await local.deleteLocal(
-        localGuard(deps.protectedPaths),
-        paths,
-        () => deps.stopped?.() === true
-      )
+      const deleted = await local.deleteLocal(guardOf(deps), paths, () => deps.stopped?.() === true)
       return jsonResult({ deleted })
     }
   }),
@@ -710,7 +732,7 @@ const TOOLS = [
     async run({ path }, deps) {
       return jsonResult({
         path,
-        ...(await local.readLocalText(localGuard(deps.protectedPaths), path))
+        ...(await local.readLocalText(guardOf(deps), path))
       })
     }
   }),
@@ -815,7 +837,9 @@ const TOOLS = [
       'that match nothing in `unknown`. File operations are not retried.',
     input: z.object({ ids: jobIds }),
     async run({ ids }, deps) {
-      return jsonResult(ops.retryJobs(deps, ids))
+      return jsonResult(
+        await ops.retryJobs(deps, ids, deps.audience === 'builtin' ? guardOf(deps) : undefined)
+      )
     }
   }),
 
@@ -867,7 +891,12 @@ export async function classifyToolCall(
   if (!def) return riskOfTool(name)
   const parsed = def.input.safeParse(rawArgs)
   if (!parsed.success) throw new ops.AgentError('INVALID_INPUT', sanitize(parsed.error.message))
-  return classifyCall(name, parsed.data, deps)
+  return classifyCall(
+    name,
+    parsed.data,
+    deps,
+    deps.audience === 'builtin' ? guardOf(deps) : undefined
+  )
 }
 
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */

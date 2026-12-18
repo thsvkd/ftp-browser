@@ -71,7 +71,7 @@ export async function listLocal(
 }
 
 export async function createLocalDirectory(guard: LocalGuard, dir: string): Promise<void> {
-  await guard.check(dir, 'plain')
+  await guard.check(dir, 'dest')
   const st = await statOrUndefined(dir)
   // 폴더를 가리키는 링크는 있는 폴더로 본다. 끊어진 링크와 파일은 이름이 이미 쓰이는 것이다.
   const isFolder = st?.isSymbolicLink()
@@ -89,15 +89,16 @@ export async function createLocalDirectory(guard: LocalGuard, dir: string): Prom
  */
 export async function renameLocal(guard: LocalGuard, from: string, to: string): Promise<void> {
   const source = (await guard.check(from, 'source')).full
-  const target = (await guard.check(to, 'plain')).full
+  const target = (await guard.check(to, 'dest')).full
   await mustExist(source)
   await mustBeFree(target, 'rename')
   await rename(source, target)
 }
 
 /**
- * 파일·폴더(재귀) 복사. 대상이 있으면 TARGET_EXISTS이고, 덮어쓰지도 합치지도 않는다. 폴더 안의 구역 항목과 비밀
- * 이름(`.env*`, `id_*` …)은 건너뛰고 `skipped`로 알린다. 이름을 직접 가리킨 비밀 파일은 거절한다.
+ * 파일·폴더(재귀) 복사. 대상이 있으면 TARGET_EXISTS이고, 덮어쓰지도 합치지도 않는다. 폴더 안의 구역 항목, 링크,
+ * 비밀 이름(폴더 이름 포함, `.env*`, `id_*` …)과 `.git` 안에 놓일 항목은 건너뛰고 `skipped`로 알린다. 이름을 직접
+ * 가리킨 비밀 파일과 링크는 거절한다.
  */
 export async function copyLocal(
   guard: LocalGuard,
@@ -106,7 +107,7 @@ export async function copyLocal(
   stopped?: () => boolean
 ): Promise<Array<{ path: string; reason: string }>> {
   const source = (await guard.check(from, 'export')).full
-  const target = (await guard.check(to, 'plain')).full
+  const target = (await guard.check(to, 'dest')).full
   await mustExist(source)
   await mustBeFree(target, 'copy')
   const skipped: Array<{ path: string; reason: string }> = []
@@ -118,7 +119,12 @@ export async function copyLocal(
     filter: async (entry) => {
       haltIfStopped(stopped)
       if (entry === source) return true
-      const reason = await guard.skipReason(entry)
+      // 링크·비밀 이름·구역은 건너뛰고, 복사본이 놓일 자리가 `.git` 안이면 그것도 건너뛴다(훅·설정으로 코드가 실행된다)
+      const reason =
+        (await guard.skipReason(entry, source)) ??
+        ((await guard.destZone(path.join(target, path.relative(source, entry))))
+          ? 'protected: would land in a protected location'
+          : undefined)
       if (reason) skipped.push({ path: entry, reason })
       return reason === undefined
     }
@@ -158,7 +164,8 @@ export async function readLocalText(
   guard: LocalGuard,
   file: string
 ): Promise<{ text: string; size: number; truncated: boolean }> {
-  const { full } = await guard.check(file, 'plain')
+  // 읽은 내용은 모델로 나간다: 비밀 이름과 링크는 내보내는 원본과 같이 거절한다
+  const { full } = await guard.check(file, 'export')
   await mustExist(full)
   // O_NONBLOCK: FIFO를 읽기로 여는 open은 쓰는 쪽이 올 때까지 영원히 막혀 스레드를 잡는다. 종류는 연 핸들로 확인한다.
   const handle = await open(full, constants.O_RDONLY | constants.O_NONBLOCK)

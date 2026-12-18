@@ -1,6 +1,7 @@
 import { relayCollides, remoteExists, retryResends, uploadCollides } from './agentOps'
 import type { AgentDeps } from './agentOps'
 import { localExists, localIsDirectory } from './localOps'
+import { guardLocalArgs, skippingFs, type LocalGuard } from './localPolicy'
 
 /**
  * 도구 호출의 위험도 5단계(builtin-agent B8). `overwrite`는 도구 하나의 고정값이 아니라 호출마다 대상을 보고
@@ -61,14 +62,22 @@ const server = (value: unknown): number | string | undefined =>
  *   덮어쓴다(실행의 충돌 검사는 정확한 이름만 본다).
  * - 이름 변경·복사는 대상이 이미 있으면 `overwrite`다(도구 자체는 TARGET_EXISTS로 거절한다). 로컬 폴더를
  *   옮기는 것도 `overwrite`다.
- * 대상을 확인하다 실패하면(연결 끊김 등) 낮은 단계로 물러서지 않고 그 오류를 그대로 던진다.
+ * 대상을 확인하다 실패하면(연결 끊김, 받는 쪽 목록 오류 등) 낮은 단계로 물러서지 않고 그 오류를 그대로 던진다.
+ * `guard`가 있으면(내장 에이전트) 로컬 경로를 먼저 검사하므로 구역 안의 경로는 존재 여부를 알리지 않고 거절한다.
  */
 export async function classifyCall(
   tool: string,
   args: Record<string, unknown>,
-  deps: AgentDeps
+  rawDeps: AgentDeps,
+  /** 내장 에이전트의 로컬 경로 정책. 있으면 파일 시스템을 만지기 전에 경로를 먼저 검사하고 업로드 폴더를 걸러서 훑는다. */
+  guard?: LocalGuard
 ): Promise<Risk> {
   const base = riskOfTool(tool)
+  let deps = rawDeps
+  if (guard) {
+    await guardLocalArgs(guard, tool, args)
+    deps = { ...rawDeps, localFs: skippingFs(rawDeps.localFs, guard, []) }
+  }
   switch (tool) {
     case 'upload':
       return args.overwrite === true ||

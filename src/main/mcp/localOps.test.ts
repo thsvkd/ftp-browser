@@ -21,16 +21,20 @@ let client: Client
 let tmp: string
 /** 이 테스트의 홈 폴더(tmp 안). 삭제·읽기 보호를 실제 홈이 아닌 이 가짜 홈에서 시험한다. */
 let home: string
+/** 에이전트가 바꿔도 되는 폴더(허용 폴더). 가짜 홈과는 따로 둔다. */
+let work: string
 let savedEnv: Record<string, string | undefined>
 
 beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'local-ops-'))
   home = path.join(await fs.realpath(tmp), 'fakehome')
   await fs.mkdir(home)
+  work = path.join(await fs.realpath(tmp), 'work')
+  await fs.mkdir(work)
   savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
   process.env.HOME = home
   process.env.USERPROFILE = home
-  h = createHarness({ audience: 'builtin' })
+  h = createHarness({ audience: 'builtin', allowedRoots: () => [work] })
   client = await connectClient(h.deps)
 })
 
@@ -44,7 +48,7 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true })
 })
 
-const at = (...parts: string[]): string => path.join(tmp, ...parts)
+const at = (...parts: string[]): string => path.join(work, ...parts)
 const exists = (p: string): Promise<boolean> =>
   fs.access(p).then(
     () => true,
@@ -80,10 +84,9 @@ describe('local path rules', () => {
     await fs.mkdir(at('sub'))
 
     const listed = dataOf<{ entries: Array<{ name: string; type: string }> }>(
-      await call(client, 'local_list_directory', { path: tmp })
+      await call(client, 'local_list_directory', { path: work })
     )
     expect(listed.entries.map((e) => [e.name, e.type])).toEqual([
-      ['fakehome', 'directory'],
       ['sub', 'directory'],
       ['a.txt', 'file'],
       ['b.txt', 'file']
@@ -149,7 +152,7 @@ describe('local_delete', () => {
     // covers: Test-1412
     await fs.writeFile(path.join(home, 'keep.txt'), 'k')
     // macOS의 /var → /private/var 같은 별칭: 이름은 다르지만 같은 폴더다(파일 id로 비교한다)
-    const alias = at('fakehome')
+    const alias = path.join(tmp, 'fakehome')
     expect((await fs.stat(alias, { bigint: true })).ino).toBe(
       (await fs.stat(home, { bigint: true })).ino
     )
@@ -334,10 +337,25 @@ describe('local folders and stopped calls', () => {
     await fs.writeFile(at('src', 'b'), 'b')
     const stopped = (): boolean => true
 
-    await expect(listLocal(localGuard(), at('src'), '', 10, stopped)).rejects.toMatchObject({
+    await expect(
+      listLocal(
+        localGuard([], () => [work]),
+        at('src'),
+        '',
+        10,
+        stopped
+      )
+    ).rejects.toMatchObject({
       code: 'STOPPED_BY_USER'
     })
-    await expect(copyLocal(localGuard(), at('src'), at('dst'), stopped)).rejects.toMatchObject({
+    await expect(
+      copyLocal(
+        localGuard([], () => [work]),
+        at('src'),
+        at('dst'),
+        stopped
+      )
+    ).rejects.toMatchObject({
       code: 'STOPPED_BY_USER'
     })
     expect(await exists(at('dst', 'b'))).toBe(false)

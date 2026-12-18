@@ -18,7 +18,10 @@ import type { LocalFileSystem } from '../local/LocalFileSystem'
 import type { OperationManager } from '../operation/OperationManager'
 import type { TransferHub } from '../transfer/TransferHub'
 import type { TransferQueue } from '../transfer/TransferQueue'
+import { ErrorCode } from '@shared/types/ipc'
+import { classifyError } from '../utils/errorClassifier'
 import { peekSession, targetSession } from './agentTarget'
+import type { LocalGuard } from './localPolicy'
 import {
   findRemote,
   outermost,
@@ -239,9 +242,8 @@ export async function createDirectory(
 }
 
 /**
- * 같은 폴더에 `path`와 이름이 같은 항목이 있는가. 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은 서버는
- * 이름의 대소문자를 가리지 않아 RNTO·STOR이 다른 철자의 파일을 덮어쓴다. shortcut: 대소문자를 가리는 서버에서
- * 서로 다른 두 파일이 대소문자만 다를 때도 거절하고 같은 파일의 대소문자만 바꾸는 이름 변경도 거절한다.
+ * 같은 폴더에 `path`와 이름이 같은 항목이 있는가(위험도 분류용). 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은
+ * 서버는 이름의 대소문자를 가리지 않아 RNTO·STOR이 다른 철자의 파일을 덮어쓴다. 더 높게 분류할 뿐 실행을 막지 않는다.
  */
 async function nameTaken(lister: Pick<PlanDeps, 'list'>, path: string): Promise<boolean> {
   const name = posix.basename(path).toLowerCase()
@@ -257,7 +259,8 @@ export async function renameRemote(
   server?: number | string
 ): Promise<void> {
   const { manager, fileOps } = targetSession(deps, server)
-  if (await nameTaken(haltingLister(deps, manager), to)) {
+  // 실행은 원래대로 정확한 이름만 본다(대소문자를 가리는 서버에서 a → A는 된다). 대소문자만 다른 충돌은 분류가 본다.
+  if ((await findRemote(haltingLister(deps, manager), [to], false)).length > 0) {
     throw new AgentError(
       'TARGET_EXISTS',
       `${to} already exists on the server; rename never overwrites.`
@@ -343,11 +346,18 @@ export async function download(
   deps: AgentDeps,
   remotePaths: string[],
   localDir: string,
-  server?: number | string
+  server?: number | string,
+  /** 받을 파일·폴더마다 부른다. 던지면 아무것도 만들거나 큐에 넣지 않는다(원격 이름은 믿을 수 없다). */
+  checkDestination?: (localPath: string) => Promise<void>
 ): Promise<{ ids: string[]; plan: TransferPlan }> {
   const session = targetSession(deps, server)
   const planned = await planDownload(planDeps(deps, session), remotePaths, localDir)
   const plan: TransferPlan = { ...resolvePlan(planned, () => 'skip'), dirs: planned.dirs }
+  if (checkDestination) {
+    for (const p of [...plan.items.map((item) => item.localPath), ...plan.dirs]) {
+      await checkDestination(p)
+    }
+  }
   haltIfStopped(deps)
   for (const dir of plan.dirs) mkdirSync(dir, { recursive: true })
   const options = { exclusive: true }
@@ -420,7 +430,7 @@ function relayEnds(
 /**
  * 계획한 새 항목 중 대소문자만 다른 이름이 받는 폴더에 이미 있는 것이 있는가. IIS 같은 서버는 이름의 대소문자를
  * 가리지 않아 그 STOR이 있던 파일을 덮어쓴다(위험도 분류용: 실행의 충돌 검사는 정확한 이름만 본다). 폴더마다
- * 목록을 한 번만 읽는다. 아직 없는 폴더는 비어 있는 것으로 본다.
+ * 목록을 한 번만 읽는다. 없는 폴더는 비어 있는 것으로 보지만 다른 목록 오류는 던진다(낮은 단계로 물러서지 않는다).
  */
 async function collidesIgnoringCase(
   lister: Pick<PlanDeps, 'list'>,
@@ -432,7 +442,11 @@ async function collidesIgnoringCase(
     byDir.set(dir, [...(byDir.get(dir) ?? []), posix.basename(remotePath).toLowerCase()])
   }
   for (const [dir, names] of byDir) {
-    const { entries } = await lister.list(dir).catch(() => ({ entries: [] }))
+    // 아직 없는 폴더만 빈 것으로 본다. 목록을 읽지 못한 것은 비어 있다는 뜻이 아니므로 오류를 그대로 던진다.
+    const { entries } = await lister.list(dir).catch((err: unknown) => {
+      if (classifyError(err).code === ErrorCode.FTP_NOT_FOUND) return { entries: [] }
+      throw err
+    })
     const have = new Set(entries.map((e) => e.name.toLowerCase()))
     if (names.some((name) => have.has(name))) return true
   }
@@ -695,17 +709,32 @@ const NOT_RETRIED: Record<string, string> = {
  * 실패한 전송만 다시 시도한다. 취소·완료·진행 중인 전송과 파일 작업은 `skipped`에 사유와 함께 알린다
  * (실제 큐와 RelayLane이 `failed`만 되살린다).
  */
-export function retryJobs(
+export async function retryJobs(
   deps: AgentDeps,
-  ids: string[]
-): {
+  ids: string[],
+  /** 내장 에이전트면 작업의 로컬 경로가 정책을 통과하는지 다시 본다(GUI가 시작한 `~/.ssh` 업로드를 되살리지 않는다) */
+  guard?: Pick<LocalGuard, 'check'>
+): Promise<{
   retried: string[]
   skipped: Array<{ id: string; reason: string }>
   unknown: string[]
-} {
+}> {
   const { transfers, operations, unknown } = jobsOf(deps, ids)
-  const retried = transfers.filter((job) => job.status === 'failed').map((job) => job.id)
+  const failed = transfers.filter((job) => job.status === 'failed')
+  const retried: string[] = []
+  const blocked: Array<{ id: string; reason: string }> = []
+  for (const job of failed) {
+    try {
+      if (guard && job.localPath) {
+        await guard.check(job.localPath, job.direction === 'upload' ? 'export' : 'dest')
+      }
+      retried.push(job.id)
+    } catch (err) {
+      blocked.push({ id: job.id, reason: `Not retried: ${(err as Error).message}` })
+    }
+  }
   const skipped = [
+    ...blocked,
     ...transfers
       .filter((job) => job.status !== 'failed')
       .map((job) => ({ id: job.id, reason: NOT_RETRIED[job.status] ?? 'It cannot be retried.' })),

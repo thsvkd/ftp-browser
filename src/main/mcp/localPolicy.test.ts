@@ -11,6 +11,7 @@ vi.mock('electron', () => ({ app: { getPath: vi.fn(() => os.tmpdir()) } }))
 import { LocalFileSystem } from '../local/LocalFileSystem'
 import { connKey } from '@shared/connKey'
 import { classifyToolCall } from './mcpTools'
+import { createUiContextStore } from './uiContext'
 import {
   call,
   connectClient,
@@ -26,6 +27,8 @@ let client: Client
 let tmp: string
 let home: string
 let appData: string
+/** 에이전트가 바꿔도 되는 폴더(허용 폴더) */
+let work: string
 let savedEnv: Record<string, string | undefined>
 
 beforeEach(async () => {
@@ -34,13 +37,16 @@ beforeEach(async () => {
   appData = path.join(tmp, 'app-data')
   await fs.mkdir(home)
   await fs.mkdir(appData)
+  work = path.join(tmp, 'work')
+  await fs.mkdir(work)
   savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
   process.env.HOME = home
   process.env.USERPROFILE = home
   h = createHarness({
     audience: 'builtin',
     localFs: new LocalFileSystem(),
-    protectedPaths: [appData]
+    protectedPaths: [appData],
+    allowedRoots: () => [work]
   })
   client = await connectClient(h.deps)
 })
@@ -55,7 +61,7 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true })
 })
 
-const at = (...parts: string[]): string => path.join(tmp, ...parts)
+const at = (...parts: string[]): string => path.join(work, ...parts)
 const inHome = (...parts: string[]): string => path.join(home, ...parts)
 const exists = (p: string): Promise<boolean> =>
   fs.access(p).then(
@@ -226,11 +232,11 @@ describe('secret-looking names are never copied or uploaded', () => {
     )
 
     expect(await exists(at('dst', 'a.txt'))).toBe(true)
-    expect(await exists(at('dst', '.git', 'config'))).toBe(true)
     for (const name of SECRET_NAMES) expect(await exists(at('dst', name)), name).toBe(false)
-    expect(await exists(at('dst', '.git', 'hooks'))).toBe(false)
+    // 복사본이 놓일 자리가 `.git` 안이면 훅·설정으로 코드가 실행되므로 `.git` 폴더 전체를 건너뛴다
+    expect(await exists(at('dst', '.git'))).toBe(false)
     expect(result.skipped.map((s) => path.basename(s.path)).sort()).toEqual(
-      [...SECRET_NAMES, 'hooks'].sort()
+      [...SECRET_NAMES, '.git'].sort()
     )
     for (const s of result.skipped) expect(s.reason).toMatch(/protected/)
 
@@ -394,4 +400,226 @@ describe('risk of moves and case-only clashes', () => {
     expect(await copy('REPORT.TXT')).toBe('overwrite')
     expect(await copy('new.txt')).toBe('upload')
   })
+})
+
+describe('round 3: aliases, planned destinations, links and write roots', () => {
+  it.runIf(process.platform === 'darwin')(
+    'refuses the /.nofollow, /.resolve and /.vol spellings of a protected path',
+    async () => {
+      // covers: Test-1450
+      await put(inHome('.ssh', 'id'), 'secret')
+      for (const prefix of ['/.nofollow', '/.resolve']) {
+        const spelled = `${prefix}${inHome('.ssh', 'id')}`
+        forbidden(await call(client, 'local_read_text_file', { path: spelled }))
+        forbidden(
+          await call(client, 'local_list_directory', { path: `${prefix}${inHome('.ssh')}` })
+        )
+        forbidden(await call(client, 'local_copy', { from: spelled, to: at('stolen') }))
+      }
+      expect(await exists(at('stolen'))).toBe(false)
+    }
+  )
+
+  it('refuses a download whose planned destination is inside a .git folder, before anything is queued', async () => {
+    // covers: Test-1451
+    h.remote
+      .addDir('/p')
+      .addDir('/p/.git')
+      .addDir('/p/.git/hooks')
+      .addFile('/p/.git/hooks/pre-commit', 3)
+    forbidden(await call(client, 'download', { remotePaths: ['/p'], localDir: at() }))
+    expect(h.queue.enqueueBatch).not.toHaveBeenCalled()
+    expect(await exists(at('p'))).toBe(false)
+
+    h.remote.addDir('/q').addFile('/q/a.txt', 3)
+    const ok = await call(client, 'download', { remotePaths: ['/q'], localDir: at() })
+    expect(ok.isError, textOf(ok)).toBeFalsy()
+  })
+
+  it('refuses a link as a top-level source and skips links inside a folder', async () => {
+    // covers: Test-1452
+    await put(inHome('.ssh', 'id'), 'secret')
+    await put(at('proj', 'a.txt'), 'a')
+    await fs.symlink(inHome('.ssh'), at('proj', 'link'))
+    await fs.symlink(inHome('.ssh'), at('top'))
+    h.remote.addDir('/dest')
+
+    forbidden(await call(client, 'upload', { localPaths: [at('top')], remoteDir: '/dest' }))
+    forbidden(await call(client, 'local_copy', { from: at('top'), to: at('copy-top') }))
+
+    const up = dataOf<{ files: number; skipped: Array<{ path: string; reason: string }> }>(
+      await call(client, 'upload', { localPaths: [at('proj')], remoteDir: '/dest' })
+    )
+    expect(up.files).toBe(1)
+    // 폴더 링크는 따라가지 않으므로 아래 파일이 올라가지 않는다
+    expect(
+      h.queue.enqueueBatch.mock.calls
+        .flatMap(([, items]) => items)
+        .map((i: { localPath: string }) => i.localPath)
+    ).toEqual([at('proj', 'a.txt')])
+
+    const copied = dataOf<{ skipped: Array<{ path: string; reason: string }> }>(
+      await call(client, 'local_copy', { from: at('proj'), to: at('proj-copy') })
+    )
+    expect(copied.skipped).toEqual([expect.objectContaining({ reason: 'symlink' })])
+    expect(await exists(at('proj-copy', 'link'))).toBe(false)
+    expect(await exists(at('proj-copy', 'a.txt'))).toBe(true)
+  })
+
+  it('changes nothing outside the allowed folders and follows the folder open in the app', async () => {
+    // covers: Test-1453
+    const outside = path.join(tmp, 'outside')
+    await put(path.join(outside, 'a.txt'), 'a')
+    await put(at('mine.txt'), 'm')
+
+    forbidden(await call(client, 'local_delete', { paths: [path.join(outside, 'a.txt')] }))
+    forbidden(await call(client, 'local_create_directory', { path: path.join(outside, 'new') }))
+    forbidden(
+      await call(client, 'local_rename', { from: at('mine.txt'), to: path.join(outside, 'm') })
+    )
+    forbidden(
+      await call(client, 'local_copy', { from: at('mine.txt'), to: path.join(outside, 'm') })
+    )
+    forbidden(await call(client, 'local_delete', { paths: [work] }))
+    expect(await exists(path.join(outside, 'a.txt'))).toBe(true)
+    // 읽기는 구역만 거절한다
+    const listed = await call(client, 'local_list_directory', { path: outside })
+    expect(listed.isError, textOf(listed)).toBeFalsy()
+
+    const store = createUiContextStore()
+    store.set({ active: { kind: 'local', path: outside }, selection: [] })
+    const open = createHarness({
+      audience: 'builtin',
+      localFs: new LocalFileSystem(),
+      uiContext: store
+    })
+    const openClient = await connectClient(open.deps)
+    const done = await call(openClient, 'local_delete', { paths: [path.join(outside, 'a.txt')] })
+    expect(done.isError, textOf(done)).toBeFalsy()
+    await openClient.close()
+    open.db.close()
+  })
+
+  it('writes nowhere when no folder is allowed, and drops the home folder and its parents as roots', async () => {
+    // covers: Test-1453
+    for (const roots of [[], [home], [path.dirname(home)], [path.parse(home).root]]) {
+      const guarded = createHarness({
+        audience: 'builtin',
+        localFs: new LocalFileSystem(),
+        allowedRoots: () => roots
+      })
+      const guardedClient = await connectClient(guarded.deps)
+      forbidden(await call(guardedClient, 'local_create_directory', { path: inHome('docs') }))
+      await guardedClient.close()
+      guarded.db.close()
+    }
+    expect(await exists(inHome('docs'))).toBe(false)
+  })
+
+  it('refuses secret names on explicit reads, moves and copies, and prunes secret-named folders', async () => {
+    // covers: Test-1454
+    await put(at('.env'), 'k=v')
+    await put(at('.env-backup', 'notes.txt'), 'n')
+    await put(at('src', 'a.txt'), 'a')
+    forbidden(await call(client, 'local_read_text_file', { path: at('.env') }))
+    forbidden(await call(client, 'local_rename', { from: at('.env'), to: at('visible.txt') }))
+    forbidden(await call(client, 'local_copy', { from: at('.env-backup'), to: at('x') }))
+
+    await put(at('src', '.env-old', 'k.txt'), 'k')
+    const copied = dataOf<{ skipped: Array<{ path: string }> }>(
+      await call(client, 'local_copy', { from: at('src'), to: at('src-copy') })
+    )
+    expect(await exists(at('src-copy', '.env-old'))).toBe(false)
+    expect(copied.skipped.map((x) => path.basename(x.path))).toEqual(['.env-old'])
+    expect(await exists(at('.env'))).toBe(true)
+  })
+
+  it('treats .git as a protected place for writes only', async () => {
+    // covers: Test-1455
+    await put(at('repo', '.git', 'config'), 'c')
+    await put(at('repo', '.git', 'hooks', 'pre-commit'), 'h')
+    forbidden(await call(client, 'local_delete', { paths: [at('repo', '.git', 'config')] }))
+    forbidden(await call(client, 'local_create_directory', { path: at('repo', '.git', 'x') }))
+    forbidden(await call(client, 'local_rename', { from: at('repo', '.git'), to: at('moved') }))
+    const read = await call(client, 'local_read_text_file', { path: at('repo', '.git', 'config') })
+    expect(read.isError, textOf(read)).toBeFalsy()
+  })
+
+  it('checks local paths before touching the disk when it rates a call', async () => {
+    // covers: Test-1456
+    await put(inHome('.ssh', 'id'), 'secret')
+    for (const [name, args] of [
+      ['local_delete', { paths: [inHome('.ssh')] }],
+      ['local_copy', { from: inHome('.ssh'), to: at('x') }],
+      ['upload', { localPaths: [inHome('.ssh')], remoteDir: '/' }]
+    ] as const) {
+      await expect(classifyToolCall(name, args, h.deps), name).rejects.toMatchObject({
+        code: expect.stringMatching(/^(FORBIDDEN|INVALID_PATH)$/)
+      })
+    }
+  })
+
+  it('does not rate a call lower when the folder listing fails for another reason than a missing folder', async () => {
+    // covers: Test-1457
+    await put(at('a.txt'), 'a')
+    h.remote.addDir('/d')
+    expect(
+      await classifyToolCall('upload', { localPaths: [at('a.txt')], remoteDir: '/d' }, h.deps)
+    ).toBe('upload')
+    h.remote.list.mockRejectedValue(new Error('ECONNRESET'))
+    await expect(
+      classifyToolCall('upload', { localPaths: [at('a.txt')], remoteDir: '/d' }, h.deps)
+    ).rejects.toBeTruthy()
+  })
+
+  it('does not retry a failed job whose local path the policy refuses', async () => {
+    // covers: Test-1458
+    const bad = h.queue.add({
+      status: 'failed',
+      direction: 'upload',
+      localPath: inHome('.ssh', 'id')
+    })
+    const fine = h.queue.add({ status: 'failed', direction: 'upload', localPath: at('a.txt') })
+    const result = dataOf<{ retried: string[]; skipped: Array<{ id: string; reason: string }> }>(
+      await call(client, 'retry_jobs', { ids: [bad.id, fine.id] })
+    )
+    expect(result.retried).toEqual([fine.id])
+    expect(result.skipped).toEqual([expect.objectContaining({ id: bad.id })])
+    expect(h.hub.retry).toHaveBeenCalledWith([fine.id])
+  })
+
+  it('accepts joiner characters in names but refuses direction overrides', async () => {
+    // covers: Test-1459
+    const persian = at('می\u200Cخواهم.txt')
+    const family = at('👨\u200D👩\u200D👧.txt')
+    await put(persian)
+    await put(family)
+    const listed = dataOf<{ entries: Array<{ name: string }> }>(
+      await call(client, 'local_list_directory', { path: work })
+    )
+    expect(listed.entries.map((e) => e.name).sort()).toEqual(
+      [path.basename(persian), path.basename(family)].sort()
+    )
+    // 이름을 인자로 받는 도구도 받아들인다(예전에는 서식 문자를 모두 거절했다)
+    for (const name of [persian, family]) {
+      const read = await call(client, 'local_read_text_file', { path: name })
+      expect(read.isError, textOf(read)).toBeFalsy()
+    }
+    const spoof = await call(client, 'local_read_text_file', { path: at('a\u202Etxt.exe') })
+    expect(spoof.isError).toBe(true)
+    expect(textOf(spoof)).toMatch(/invalid|validation/i)
+  })
+
+  it.runIf(process.platform === 'darwin')(
+    'treats the dot folders of other users like the own home',
+    async () => {
+      // covers: Test-1460
+      forbidden(await call(client, 'local_list_directory', { path: '/Users/someone-else/.ssh' }))
+      forbidden(
+        await call(client, 'local_list_directory', {
+          path: '/Users/someone-else/Library/Keychains'
+        })
+      )
+    }
+  )
 })
