@@ -183,6 +183,24 @@ describe('classifyCall', () => {
     expect(await classifyCall('local_copy', args('c.txt'), h.deps)).toBe('write')
   })
 
+  it('rates a retry by what it re-sends: uploads and server copies overwrite, downloads do not', async () => {
+    // covers: Test-1436
+    const failedUpload = h.queue.add({ direction: 'upload', status: 'failed' })
+    const failedDownload = h.queue.add({ direction: 'download', status: 'failed' })
+    const failedRelay = h.queue.add({ direction: 'relay', status: 'failed' })
+    const cancelledUpload = h.queue.add({ direction: 'upload', status: 'cancelled' })
+    const retry = (...ids: string[]): Promise<string> =>
+      classifyToolCall('retry_jobs', { ids }, h.deps)
+
+    expect(await retry(failedUpload.id)).toBe('overwrite')
+    expect(await retry(failedRelay.id)).toBe('overwrite')
+    expect(await retry(failedDownload.id)).toBe('write')
+    expect(await retry(failedDownload.id, failedUpload.id)).toBe('overwrite')
+    // 취소된 전송은 다시 시도하지 않으므로 올릴 것이 없다
+    expect(await retry(cancelledUpload.id)).toBe('write')
+    expect(await retry('ghost')).toBe('write')
+  })
+
   it('does not hide a failed lookup behind a lower risk', async () => {
     // covers: Test-1399
     h.remote.connected = false

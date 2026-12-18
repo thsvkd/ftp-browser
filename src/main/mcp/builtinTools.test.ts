@@ -231,39 +231,58 @@ describe('get_ui_context', () => {
 })
 
 describe('cancel_jobs and retry_jobs', () => {
-  it('cancels transfers by batch id and file operations by operation id, and names unknown ids', async () => {
+  it('cancels transfers by batch id and file operations by operation id, and accounts for every id', async () => {
     // covers: Test-1435
     const [a, b] = [
       h.queue.add({ batchId: 'batch-1', status: 'active' }),
       h.queue.add({ batchId: 'batch-1', status: 'pending' })
     ]
+    const stuck = h.queue.add({ status: 'active' })
+    h.queue.mainClient.add(stuck.id)
     const done = h.queue.add({ status: 'completed' })
     const op = h.operations.create('delete', { itemCount: 1 }, 'files', 1)
+    const doneOp = h.operations.create('delete', { itemCount: 1 }, 'files', 1)
+    h.operations.complete(doneOp.id)
 
-    const result = dataOf<{ cancelled: string[]; unknown: string[] }>(
-      await call(client, 'cancel_jobs', { ids: ['batch-1', op.id, done.id, 'ghost'] })
+    const result = dataOf<Record<string, string[]>>(
+      await call(client, 'cancel_jobs', {
+        ids: ['batch-1', op.id, doneOp.id, done.id, stuck.id, 'ghost']
+      })
     )
 
-    expect(h.hub.cancelMany).toHaveBeenCalledWith([a.id, b.id])
+    expect(h.hub.cancelMany).toHaveBeenCalledWith([a.id, b.id, stuck.id])
     expect(h.operations.isCancelled(op.id)).toBe(true)
-    expect(result.unknown).toEqual(['ghost'])
     expect(result.cancelled.sort()).toEqual([a.id, b.id, op.id].sort())
+    // 메인 연결로 도는 전송은 취소되지 않으므로 취소됐다고 알리지 않는다
+    expect(result.notCancellable).toEqual([stuck.id])
+    expect(result.finished.sort()).toEqual([doneOp.id, done.id].sort())
+    expect(result.unknown).toEqual(['ghost'])
   })
 
-  it('retries only failed or cancelled transfers', async () => {
+  it('retries only failed transfers and says why every other id was skipped', async () => {
     // covers: Test-1436
     const failed = h.queue.add({ batchId: 'batch-2', status: 'failed' })
     const cancelled = h.queue.add({ batchId: 'batch-2', status: 'cancelled' })
     const completed = h.queue.add({ batchId: 'batch-2', status: 'completed' })
+    const running = h.queue.add({ batchId: 'batch-2', status: 'active' })
+    const op = h.operations.create('delete', { itemCount: 1 }, 'files', 1)
 
-    const result = dataOf<{ retried: string[]; skipped: string[] }>(
-      await call(client, 'retry_jobs', { ids: ['batch-2'] })
-    )
+    const result = dataOf<{
+      retried: string[]
+      skipped: Array<{ id: string; reason: string }>
+      unknown: string[]
+    }>(await call(client, 'retry_jobs', { ids: ['batch-2', op.id, 'ghost'] }))
 
-    expect(h.hub.retry).toHaveBeenCalledWith([failed.id, cancelled.id])
-    expect(result.retried).toEqual([failed.id, cancelled.id])
-    expect(result.skipped).toEqual([completed.id])
+    expect(h.hub.retry).toHaveBeenCalledWith([failed.id])
+    expect(result.retried).toEqual([failed.id])
     expect(failed.status).toBe('pending')
+    // 실제 허브는 취소된 전송을 되살리지 않는다
+    expect(cancelled.status).toBe('cancelled')
+    expect(result.skipped.map((s) => s.id).sort()).toEqual(
+      [cancelled.id, completed.id, running.id, op.id].sort()
+    )
+    expect(result.skipped.every((s) => s.reason.length > 0)).toBe(true)
+    expect(result.unknown).toEqual(['ghost'])
   })
 })
 

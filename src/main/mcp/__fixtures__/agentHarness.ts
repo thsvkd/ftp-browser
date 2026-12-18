@@ -283,12 +283,10 @@ export class FakeHub extends EventEmitter {
     this.relayJobs.push(...added)
     return added.map((job) => job.id)
   })
-  /** 실제 허브처럼 실패·취소된 전송을 대기로 되돌린다. */
+  /** 실제 허브(TransferQueue·RelayLane)처럼 실패한 전송만 대기로 되돌린다. 취소된 것은 건드리지 않는다. */
   retry = vi.fn((ids: string[]): void => {
     for (const job of this.getAll()) {
-      if (ids.includes(job.id) && (job.status === 'failed' || job.status === 'cancelled')) {
-        job.status = 'pending'
-      }
+      if (ids.includes(job.id) && job.status === 'failed') job.status = 'pending'
     }
   })
   /** 실제 큐처럼 대기·진행 작업을 취소한다. `mainClient`의 진행 작업(메인 연결로 도는 것)은 무시한다. */

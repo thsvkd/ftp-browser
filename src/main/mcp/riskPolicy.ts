@@ -1,4 +1,4 @@
-import { remoteExists } from './agentOps'
+import { remoteExists, retryResends } from './agentOps'
 import type { AgentDeps } from './agentOps'
 import { localExists } from './localOps'
 
@@ -71,6 +71,11 @@ export async function classifyCall(
       return args.overwrite === true ? 'overwrite' : base
     case 'rename':
       return (await remoteExists(deps, str(args.to), server(args.server))) ? 'overwrite' : base
+    case 'retry_jobs':
+      // 다시 보내는 업로드·서버 간 복사는 그 경로에 지금 있는 파일을 덮어쓸 수 있다
+      return retryResends(deps, Array.isArray(args.ids) ? (args.ids as string[]) : [])
+        ? 'overwrite'
+        : base
     case 'local_rename':
     case 'local_copy':
       return (await localExists(str(args.to))) ? 'overwrite' : base

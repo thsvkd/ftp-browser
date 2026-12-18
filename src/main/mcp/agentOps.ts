@@ -578,33 +578,71 @@ function jobsOf(
   return { transfers: [...picked.values()], operations, unknown }
 }
 
-/** 대기·진행 중인 전송과 파일 작업을 취소한다. 끝난 것과 모르는 id는 건드리지 않는다. */
+const running = (status: string): boolean => status === 'pending' || status === 'active'
+
+/**
+ * 대기·진행 중인 전송과 파일 작업을 취소한다. 취소 요청 뒤의 상태를 다시 읽어, 취소되지 않은 전송(메인 연결로 도는
+ * 것은 실제 큐가 취소하지 못한다)은 `notCancellable`로 알린다. 이미 끝난 것은 `finished`, 모르는 id는 `unknown`이다.
+ */
 export function cancelJobs(
   deps: AgentDeps,
   ids: string[]
-): { cancelled: string[]; unknown: string[] } {
+): { cancelled: string[]; notCancellable: string[]; finished: string[]; unknown: string[] } {
   const { transfers, operations, unknown } = jobsOf(deps, ids)
-  const running = (status: string): boolean => status === 'pending' || status === 'active'
   const live = transfers.filter((job) => running(job.status)).map((job) => job.id)
-  const liveOps = deps.operations
-    .getAll()
-    .filter((op) => operations.includes(op.id) && running(op.status))
-    .map((op) => op.id)
+  const allOps = deps.operations.getAll().filter((op) => operations.includes(op.id))
+  const liveOps = allOps.filter((op) => running(op.status)).map((op) => op.id)
+  // 취소하기 전에 끝난 것을 가려 둔다(방금 취소한 전송이 끝난 것으로 다시 세어지지 않게)
+  const finished = [
+    ...transfers.filter((job) => !running(job.status)).map((job) => job.id),
+    ...allOps.filter((op) => !running(op.status)).map((op) => op.id)
+  ]
   if (live.length > 0) deps.transfers.cancelMany(live)
   for (const id of liveOps) deps.operations.requestCancel(id)
-  return { cancelled: [...live, ...liveOps], unknown }
+  const after = new Map(deps.transfers.getAll().map((job) => [job.id, job.status]))
+  const stuck = live.filter((id) => running(after.get(id) ?? 'cancelled'))
+  return {
+    cancelled: [...live.filter((id) => !stuck.includes(id)), ...liveOps],
+    notCancellable: stuck,
+    finished,
+    unknown
+  }
 }
 
-/** 실패하거나 취소된 전송만 다시 시도한다(파일 작업은 다시 시도하지 않는다). */
+const NOT_RETRIED: Record<string, string> = {
+  cancelled: 'It was cancelled; start the transfer again instead.',
+  completed: 'It already completed.',
+  pending: 'It is still waiting to run.',
+  active: 'It is still running.'
+}
+
+/**
+ * 실패한 전송만 다시 시도한다. 취소·완료·진행 중인 전송과 파일 작업은 `skipped`에 사유와 함께 알린다
+ * (실제 큐와 RelayLane이 `failed`만 되살린다).
+ */
 export function retryJobs(
   deps: AgentDeps,
   ids: string[]
-): { retried: string[]; skipped: string[]; unknown: string[] } {
-  const { transfers, unknown } = jobsOf(deps, ids)
-  const retryable = (status: string): boolean => status === 'failed' || status === 'cancelled'
-  const retried = transfers.filter((job) => retryable(job.status)).map((job) => job.id)
-  // retry가 상태를 바꾸므로 건너뛴 것을 먼저 가려 둔다
-  const skipped = transfers.filter((job) => !retryable(job.status)).map((job) => job.id)
+): {
+  retried: string[]
+  skipped: Array<{ id: string; reason: string }>
+  unknown: string[]
+} {
+  const { transfers, operations, unknown } = jobsOf(deps, ids)
+  const retried = transfers.filter((job) => job.status === 'failed').map((job) => job.id)
+  const skipped = [
+    ...transfers
+      .filter((job) => job.status !== 'failed')
+      .map((job) => ({ id: job.id, reason: NOT_RETRIED[job.status] ?? 'It cannot be retried.' })),
+    ...operations.map((id) => ({ id, reason: 'File operations are not retried.' }))
+  ]
   if (retried.length > 0) deps.transfers.retry(retried)
   return { retried, skipped, unknown }
+}
+
+/** 이 재시도가 업로드나 서버 간 복사를 다시 보내는가(그 경로에 지금 있는 파일을 덮어쓸 수 있다: 위험도 분류용) */
+export function retryResends(deps: AgentDeps, ids: string[]): boolean {
+  return jobsOf(deps, ids).transfers.some(
+    (job) => job.status === 'failed' && job.direction !== 'download'
+  )
 }

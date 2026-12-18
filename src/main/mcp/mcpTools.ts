@@ -763,8 +763,10 @@ const TOOLS = [
     name: 'cancel_jobs',
     description:
       'Cancel pending or running transfers and file operations: pass jobIds, batch ids and ' +
-      'operationIds from tool results (also ones the user started). Finished jobs are left ' +
-      'alone; ids that match nothing come back in `unknown`. Files already transferred stay.',
+      'operationIds from tool results (also ones the user started). Every job comes back in ' +
+      'one list: `cancelled`, `notCancellable` (a transfer on the main connection keeps ' +
+      'running until it ends), or `finished` (already over); ids that match nothing are in ' +
+      '`unknown`. Files already transferred stay.',
     input: z.object({ ids: jobIds }),
     async run({ ids }, deps) {
       return jsonResult(ops.cancelJobs(deps, ids))
@@ -774,8 +776,10 @@ const TOOLS = [
   tool({
     name: 'retry_jobs',
     description:
-      'Retry failed or cancelled transfers: pass jobIds or batch ids. Other jobs are listed in ' +
-      '`skipped`, ids that match nothing in `unknown`. File operations are not retried.',
+      'Retry failed transfers: pass jobIds or batch ids. A retried upload or server copy sends ' +
+      'the file again and replaces what is at that path now. Every other job is listed in ' +
+      '`skipped` with a reason (cancelled transfers are not retried; start them again), ids ' +
+      'that match nothing in `unknown`. File operations are not retried.',
     input: z.object({ ids: jobIds }),
     async run({ ids }, deps) {
       return jsonResult(ops.retryJobs(deps, ids))
