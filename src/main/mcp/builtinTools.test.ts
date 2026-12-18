@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Client } from '@modelcontextprotocol/client'
 import { connKey } from '@shared/connKey'
 import { MAX_SEARCH_DIRS, TEXT_READ_MAX_BYTES } from './agentOps'
@@ -272,7 +272,7 @@ describe('chmod', () => {
     // covers: Test-1437
     h.remote.addFile('/f.sh')
 
-    for (const mode of ['755', '0644']) {
+    for (const mode of ['755', '644']) {
       expect(dataOf(await call(client, 'chmod', { path: '/f.sh', mode }))).toEqual({
         path: '/f.sh',
         mode
@@ -280,13 +280,14 @@ describe('chmod', () => {
     }
     expect(h.remote.chmod.mock.calls).toEqual([
       ['/f.sh', '755'],
-      ['/f.sh', '0644']
+      ['/f.sh', '644']
     ])
     h.remote.chmod.mockClear()
-    for (const mode of ['rwx', '888', '12345', '7', '755; DELE /f.sh']) {
+    // 4자리(setuid·setgid·sticky)와 루트도 서버에 닿기 전에 거절한다
+    for (const mode of ['rwx', '888', '12345', '7', '0644', '4755', '6777', '755; DELE /f.sh']) {
       expect((await call(client, 'chmod', { path: '/f.sh', mode })).isError, mode).toBe(true)
     }
+    expect((await call(client, 'chmod', { path: '/', mode: '755' })).isError).toBe(true)
     expect(h.remote.chmod).not.toHaveBeenCalled()
-    expect(vi.isMockFunction(h.remote.chmod)).toBe(true)
   })
 })

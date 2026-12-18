@@ -93,8 +93,8 @@ const INSTRUCTIONS =
   'connections (to saved servers; several can be connected at once), its transfer queue and the ' +
   `local disk, and the app window shows every change. ${PASS_SERVER} Each tool description ` +
   'starts with its [RISK: …]. FTP Browser runs every ' +
-  'call without asking the user, so use upload and delete only when the user asked for exactly ' +
-  'that. download and upload return a jobId at once: follow it with wait_for_jobs. ' +
+  'call without asking the user, so do what uploads, overwrites, deletes or changes permissions ' +
+  'only when the user asked for exactly that. download and upload return a jobId at once: follow it with wait_for_jobs. ' +
   'The app window shows the user that you are working, and the user can stop you there: a ' +
   'STOPPED_BY_USER error means stop, do not retry, and ask the user. ' +
   UNTRUSTED
@@ -247,6 +247,8 @@ interface ToolDef<S extends z.ZodObject> {
   name: string
   /** 있으면 내장 에이전트(`deps.audience === 'builtin'`)에게만 등록한다 */
   builtinOnly?: boolean
+  /** 위험도 표준 줄이 도구의 실제 동작과 다를 때 첫 줄을 이것으로 바꾼다(어노테이션은 위험도 그대로) */
+  riskLine?: string
   /** 언제 쓰는지와 결과의 뜻. 첫 줄의 위험도와 끝의 신뢰 경고는 등록할 때 붙인다. */
   description: string
   input: S
@@ -587,6 +589,7 @@ const TOOLS = [
 
   tool({
     name: 'local_list_directory',
+    builtinOnly: true,
     description:
       'List a folder on this computer: folders first, then names in order, with size and ' +
       'modification time. Returns at most `limit` entries; `total` counts all matches.',
@@ -602,6 +605,7 @@ const TOOLS = [
 
   tool({
     name: 'local_create_directory',
+    builtinOnly: true,
     description:
       'Create a folder, and any missing parent folders, on this computer. An existing folder is ' +
       'fine; a file with that name gives TARGET_EXISTS.',
@@ -614,6 +618,7 @@ const TOOLS = [
 
   tool({
     name: 'local_rename',
+    builtinOnly: true,
     description:
       'Rename or move a file or folder on this computer: `to` is the full new path, so another ' +
       'parent folder moves it (not to another drive). It never overwrites: if `to` exists you get ' +
@@ -630,6 +635,7 @@ const TOOLS = [
 
   tool({
     name: 'local_copy',
+    builtinOnly: true,
     description:
       'Copy a file or folder (recursively) on this computer to a new path. It never overwrites or ' +
       'merges: if `to` exists you get TARGET_EXISTS.',
@@ -645,6 +651,7 @@ const TOOLS = [
 
   tool({
     name: 'local_delete',
+    builtinOnly: true,
     description:
       'Permanently delete files or folders (with everything inside) on this computer; this ' +
       'cannot be undone and nothing goes to the trash. Only use it when the user explicitly ' +
@@ -659,6 +666,7 @@ const TOOLS = [
 
   tool({
     name: 'local_read_text_file',
+    builtinOnly: true,
     description:
       `Read a text file on this computer (UTF-8). Returns at most ${TEXT_READ_MAX_BYTES} bytes: ` +
       '`truncated: true` means the file is longer. Binary files give NOT_TEXT.',
@@ -716,6 +724,7 @@ const TOOLS = [
 
   tool({
     name: 'copy_between_servers',
+    riskLine: '[RISK: copies files to another server; with overwrite it replaces files there]',
     description:
       'Copy remote files and folders (recursively) from one connected FTP server to a folder ' +
       'on another connected one, without going through this computer. Files that already exist ' +
@@ -771,11 +780,15 @@ const TOOLS = [
     name: 'chmod',
     description:
       'Set the permissions of a file or folder on the connected FTP server with SITE CHMOD ' +
-      "(3 or 4 octal digits, e.g. '755'). Many servers do not support it and answer with an " +
-      'error. The app window may show the old permissions until the folder is reloaded.',
+      "(3 octal digits, e.g. '755'). It can make files readable or writable by others, so use " +
+      'it only when the user asked. Many servers do not support it and answer with an error. ' +
+      'The app window may show the old permissions until the folder is reloaded.',
     input: z.object({
-      path: remotePath.describe('Absolute remote file or folder'),
-      mode: z.string().regex(/^[0-7]{3,4}$/, "Use 3 or 4 octal digits, e.g. '755'."),
+      path: remotePath
+        .refine((p) => p !== '/', { message: 'The root folder cannot be changed.' })
+        .describe('Absolute remote file or folder'),
+      // 4자리(setuid·setgid·sticky)는 받지 않는다
+      mode: z.string().regex(/^[0-7]{3}$/, "Use 3 octal digits, e.g. '755'."),
       server: targetServer
     }),
     async run({ path, mode, server }, deps) {
@@ -806,7 +819,8 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
   )
   for (const def of TOOLS) {
     if (def.builtinOnly && deps.audience !== 'builtin') continue
-    const [line, readOnlyHint, destructiveHint] = RISKS[riskOfTool(def.name)]
+    const [standardLine, readOnlyHint, destructiveHint] = RISKS[riskOfTool(def.name)]
+    const line = def.riskLine ?? standardLine
     // openWorldHint: FTP 서버에 닿는 도구만 true
     const openWorldHint = !APP_ONLY.includes(def.name)
     const annotations: ToolAnnotations = {

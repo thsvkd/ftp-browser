@@ -27,7 +27,7 @@ const { deps } = createHarness()
 const toolServer = vi.fn(() => createMcpToolServer(deps))
 
 /** tools/list에 나오는 도구 수(docs/handoff/agent-access.md §2) */
-const TOOL_COUNT = 24
+const TOOL_COUNT = 18
 
 /** SDK가 보내는 것과 같은 tools/call POST. Host·Origin을 직접 정할 수 있게 node:http로 보낸다. */
 function postToolCall(port: number, headers: Record<string, string>): Promise<number> {

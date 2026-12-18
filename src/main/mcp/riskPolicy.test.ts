@@ -43,7 +43,10 @@ describe('risk table', () => {
     for (const name of all) expect(Object.keys(RISK_OF), name).toContain(name)
     // 표에 도구가 아닌 이름이 남아 있지 않다
     expect(Object.keys(RISK_OF).sort()).toEqual([...all].sort())
-    expect(external.length).toBe(all.length - 1)
+    // 로컬 도구와 get_ui_context는 내장 에이전트에게만 보인다(D1): 외부 에이전트는 자기 셸이 있다
+    const builtinOnly = all.filter((name) => name.startsWith('local_') || name === 'get_ui_context')
+    expect(builtinOnly).toHaveLength(7)
+    expect(external.sort()).toEqual(all.filter((name) => !builtinOnly.includes(name)).sort())
 
     expect(riskOfTool('delete')).toBe('delete')
     expect(riskOfTool('download')).toBe('write')

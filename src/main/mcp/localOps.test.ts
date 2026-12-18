@@ -19,7 +19,7 @@ let tmp: string
 
 beforeEach(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'local-ops-'))
-  h = createHarness()
+  h = createHarness({ audience: 'builtin' })
   client = await connectClient(h.deps)
 })
 

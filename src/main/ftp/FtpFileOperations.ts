@@ -296,8 +296,8 @@ export class FtpFileOperations {
    */
   async chmod(remotePath: string, mode: string): Promise<void> {
     assertCommandSafe(remotePath)
-    if (!/^[0-7]{3,4}$/.test(mode)) {
-      throw new Error('Invalid mode: use 3 or 4 octal digits, e.g. 755.')
+    if (!/^[0-7]{3}$/.test(mode)) {
+      throw new Error('Invalid mode: use 3 octal digits, e.g. 755.')
     }
     await this.manager.runOnMainClient((client) => client.send(`SITE CHMOD ${mode} ${remotePath}`))
   }
