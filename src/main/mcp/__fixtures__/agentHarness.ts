@@ -16,6 +16,7 @@ import type {
   FtpListResult
 } from '@shared/types/ftp'
 import type {
+  RelayEnqueueItem,
   TransferDirection,
   TransferEnqueueItem,
   TransferJob,
@@ -158,6 +159,20 @@ export class FakeRemote extends EventEmitter {
     this.emit('mutation', { kind: 'delete', remotePath: dir })
   })
 
+  /** `readFile`이 돌려줄 내용. 없으면 `size`만큼 'a'를 채운다. */
+  contents = new Map<string, Buffer>()
+  readFile = vi.fn(async (p: string, maxBytes: number): Promise<Buffer> => {
+    const node = this.nodes.get(p)
+    if (!node) throw ftpError(`550 ${p}`)
+    const data = this.contents.get(p) ?? Buffer.alloc(node.size, 'a')
+    if (data.length > maxBytes) throw new Error('The file is larger than the read limit.')
+    return data
+  })
+  chmod = vi.fn(async (p: string, mode: string) => {
+    if (!this.nodes.has(p)) throw ftpError(`550 ${p}`)
+    void mode
+  })
+
   addDir(p: string): this {
     this.nodes.set(p, { type: 'directory', size: 0 })
     return this
@@ -240,7 +255,42 @@ export class FakeHub extends EventEmitter {
     this.queues.push(queue)
     queue.on('queue:updated', (update: TransferUpdate) => this.emit('queue:updated', update))
   }
-  getAll = (): TransferJob[] => this.queues.flatMap((queue) => queue.getAll())
+  /** 서버 간 전송(레인)의 작업 */
+  relayJobs: TransferJob[] = []
+  getAll = (): TransferJob[] => [
+    ...this.queues.flatMap((queue) => queue.getAll()),
+    ...this.relayJobs
+  ]
+  // 네 번째 인자(만들 폴더 `dirs`)는 호출 기록(mock.calls)으로 본다
+  enqueueRelay = vi.fn<
+    (src: ConnKey, dst: ConnKey, items: RelayEnqueueItem[], dirs: string[]) => string[]
+  >((src, dst, items) => {
+    const batchId = items.length > 1 ? randomUUID() : undefined
+    const added = items.map(({ sourcePath, remotePath, fileName, totalBytes }) => ({
+      id: randomUUID(),
+      batchId,
+      server: dst,
+      sourceServer: src,
+      sourcePath,
+      direction: 'relay' as const,
+      localPath: '',
+      remotePath,
+      fileName,
+      totalBytes,
+      transferredBytes: 0,
+      status: 'pending' as TransferStatus
+    }))
+    this.relayJobs.push(...added)
+    return added.map((job) => job.id)
+  })
+  /** 실제 허브처럼 실패·취소된 전송을 대기로 되돌린다. */
+  retry = vi.fn((ids: string[]): void => {
+    for (const job of this.getAll()) {
+      if (ids.includes(job.id) && (job.status === 'failed' || job.status === 'cancelled')) {
+        job.status = 'pending'
+      }
+    }
+  })
   /** 실제 큐처럼 대기·진행 작업을 취소한다. `mainClient`의 진행 작업(메인 연결로 도는 것)은 무시한다. */
   cancelMany = vi.fn((ids: string[]): void => {
     for (const queue of this.queues) {

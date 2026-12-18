@@ -38,7 +38,7 @@ interface ListPage {
 const listing = async (args: Record<string, unknown>): Promise<ListPage> =>
   dataOf<ListPage>(await call(client, 'list_directory', args))
 
-/** docs/handoff/agent-access.md §2: 도구 12개와 그 위험도 */
+/** docs/handoff/agent-access.md §2: 도구 24개(외부 에이전트가 보는 것)와 그 위험도 */
 const TOOL_TABLE = [
   ['get_status', 'read', false],
   ['list_servers', 'read', false],
@@ -51,7 +51,19 @@ const TOOL_TABLE = [
   ['rename', 'write', true],
   ['download', 'write', true],
   ['upload', 'upload', true],
-  ['delete', 'delete', true]
+  ['delete', 'delete', true],
+  ['local_list_directory', 'read', false],
+  ['local_create_directory', 'write', false],
+  ['local_rename', 'write', false],
+  ['local_copy', 'write', false],
+  ['local_delete', 'delete', false],
+  ['local_read_text_file', 'read', false],
+  ['read_text_file', 'read', true],
+  ['search', 'read', true],
+  ['copy_between_servers', 'upload', true],
+  ['cancel_jobs', 'write', false],
+  ['retry_jobs', 'write', false],
+  ['chmod', 'write', true]
 ] as const
 
 const RISK_LINES = {
@@ -69,7 +81,7 @@ const RISK_HINTS = {
 }
 
 describe('tools/list', () => {
-  it('lists exactly the 12 tools, each with the annotations of its risk', async () => {
+  it('lists exactly the 24 tools, each with the annotations of its risk', async () => {
     // covers: Test-450
     const { tools } = await client.listTools()
 
@@ -546,7 +558,7 @@ describe('several connections', () => {
     }
     const connect = serverOf('connect')
 
-    expect(tools).toHaveLength(12)
+    expect(tools).toHaveLength(24)
     expect(connect.anyOf).toEqual([
       expect.objectContaining({ type: 'integer' }),
       expect.objectContaining({ type: 'string' })
@@ -559,7 +571,11 @@ describe('several connections', () => {
       'download',
       'upload',
       'delete',
-      'disconnect'
+      'disconnect',
+      'read_text_file',
+      'search',
+      'copy_between_servers',
+      'chmod'
     ]) {
       const tool = tools.find((t) => t.name === name)!
       expect(withoutDescription(serverOf(name)), name).toEqual(withoutDescription(connect))
