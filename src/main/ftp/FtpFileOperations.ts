@@ -271,22 +271,38 @@ export class FtpFileOperations {
   }
 
   /**
-   * 원격 파일 전체를 메모리로 읽는다(에이전트의 텍스트 읽기). `maxBytes`를 넘기면 받던 것을 멈추고 던진다.
+   * 원격 파일 전체를 메모리로 읽는다(에이전트의 텍스트 읽기). `maxBytes`를 넘기면 받던 것을 멈추고 `code`가
+   * `READ_LIMIT`인 오류를 던진다. 받던 전송을 끊은 연결은 서버의 뒤늦은 226·426 응답이 다음 명령의 응답으로 읽혀
+   * 어긋나므로 연결을 닫는다: 다음 작업은 `runOnMainClient`가 새로 로그인한 연결에서 한다.
    * CR·LF·NUL이 든 명령은 basic-ftp가 task 안에서 throw하며 메인 클라이언트를 막으므로 먼저 거절한다.
    */
   async readFile(remotePath: string, maxBytes: number): Promise<Buffer> {
     assertCommandSafe(remotePath)
     const chunks: Buffer[] = []
     let total = 0
+    let overflowed = false
     const sink = new Writable({
       write(chunk: Buffer, _encoding, done): void {
         total += chunk.length
-        if (total > maxBytes) return done(new Error('The file is larger than the read limit.'))
+        if (total > maxBytes) {
+          overflowed = true
+          return done(new Error('The file is larger than the read limit.'))
+        }
         chunks.push(chunk)
         done()
       }
     })
-    await this.manager.runOnMainClient((client) => client.downloadTo(sink, remotePath))
+    await this.manager.runOnMainClient(async (client) => {
+      try {
+        await client.downloadTo(sink, remotePath)
+      } catch (err) {
+        if (!overflowed) throw err
+        client.close()
+        throw Object.assign(new Error('The file is larger than the read limit.'), {
+          code: 'READ_LIMIT'
+        })
+      }
+    })
     return Buffer.concat(chunks)
   }
 

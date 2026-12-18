@@ -447,7 +447,7 @@ export const TEXT_READ_MAX_BYTES = 256 * 1024
 
 /**
  * 원격 파일을 한 번에 받아 읽는 상한(4 MiB). shortcut: 상한을 넘는 원격 파일은 앞부분만 읽지 않고 거절한다
- * (메인 연결로 받다 끊으면 연결이 어긋날 수 있다), 앞부분만 읽어야 하는 요구가 생기면 REST로 구간을 받는다.
+ * (받다 끊은 메인 연결은 닫고 새로 로그인한다), 앞부분만 읽어야 하는 요구가 생기면 REST로 구간을 받는다.
  */
 export const REMOTE_READ_MAX_BYTES = 4 * 1024 * 1024
 
@@ -487,7 +487,16 @@ export async function readRemoteText(
     )
   }
   haltIfStopped(deps)
-  return decodeText(await fileOps.readFile(path, REMOTE_READ_MAX_BYTES), size)
+  try {
+    return decodeText(await fileOps.readFile(path, REMOTE_READ_MAX_BYTES), size)
+  } catch (err) {
+    // 목록의 크기가 낡았거나 파일이 커지는 중이라 받다가 상한을 넘었다
+    if ((err as { code?: unknown })?.code !== 'READ_LIMIT') throw err
+    throw new AgentError(
+      'TOO_LARGE',
+      `${path} grew past the ${REMOTE_READ_MAX_BYTES} bytes this tool reads.`
+    )
+  }
 }
 
 /**

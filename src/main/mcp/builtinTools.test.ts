@@ -60,6 +60,19 @@ describe('read_text_file', () => {
   })
 })
 
+describe('read_text_file when the server lies about the size', () => {
+  it('reports TOO_LARGE with its own code when the real size passes the limit', async () => {
+    // covers: Test-1413
+    // 목록은 작다고 했지만 받아 보니 상한을 넘는다(커지는 로그 파일, 낡은 목록)
+    h.remote.addFile('/grow.log', 10)
+    h.remote.contents.set('/grow.log', Buffer.alloc(5 * 1024 * 1024, 'a'))
+
+    expect(textOf(await call(client, 'read_text_file', { path: '/grow.log' }))).toMatch(
+      /^TOO_LARGE/
+    )
+  })
+})
+
 describe('search', () => {
   const tree = (): void => {
     h.remote

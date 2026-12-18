@@ -165,7 +165,11 @@ export class FakeRemote extends EventEmitter {
     const node = this.nodes.get(p)
     if (!node) throw ftpError(`550 ${p}`)
     const data = this.contents.get(p) ?? Buffer.alloc(node.size, 'a')
-    if (data.length > maxBytes) throw new Error('The file is larger than the read limit.')
+    if (data.length > maxBytes) {
+      throw Object.assign(new Error('The file is larger than the read limit.'), {
+        code: 'READ_LIMIT'
+      })
+    }
     return data
   })
   chmod = vi.fn(async (p: string, mode: string) => {
