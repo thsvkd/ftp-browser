@@ -164,10 +164,18 @@ describe('classifyCall', () => {
     expect(await classifyCall('rename', { from: '/d/a', to: '/d/b' }, h.deps)).toBe('overwrite')
     expect(await classifyCall('rename', { from: '/d/a', to: '/d/B' }, h.deps)).toBe('overwrite')
     expect(await classifyCall('rename', { from: '/d/a', to: '/d/c' }, h.deps)).toBe('write')
-    // IIS 같은 서버는 RNTO로 대소문자만 다른 이름도 덮어쓴다: 실행도 같은 기준으로 거절한다
-    const clash = await call(client, 'rename', { from: '/d/a', to: '/d/B' })
-    expect(textOf(clash)).toMatch(/^TARGET_EXISTS/)
+  })
+
+  it('executes a rename with the original exact-name check, so a case-only rename still works', async () => {
+    // covers: Test-1449
+    h.remote.addDir('/d').addFile('/d/a').addFile('/d/b')
+    // 분류는 대소문자만 다른 이름도 충돌로 보지만(`overwrite`), 실행은 원래대로 정확한 이름만 본다
+    const exact = await call(client, 'rename', { from: '/d/a', to: '/d/b' })
+    expect(textOf(exact)).toMatch(/^TARGET_EXISTS/)
     expect(h.remote.rename).not.toHaveBeenCalled()
+    const caseOnly = await call(client, 'rename', { from: '/d/a', to: '/d/A' })
+    expect(caseOnly.isError, textOf(caseOnly)).toBeFalsy()
+    expect(h.remote.rename).toHaveBeenCalledWith('/d/a', '/d/A')
   })
 
   it('rates local delete as delete, and a local rename or copy onto an existing path as overwrite', async () => {
