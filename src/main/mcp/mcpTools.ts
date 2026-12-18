@@ -1,4 +1,4 @@
-import { isAbsolute, parse, posix } from 'path'
+import { isAbsolute, posix } from 'path'
 import { McpServer, type CallToolResult, type ToolAnnotations } from '@modelcontextprotocol/server'
 import * as z from 'zod/v4'
 import { MAX_IMAGE_SIZE_BYTES, THUMBNAIL_SIZE } from '@shared/constants'
@@ -12,6 +12,7 @@ import { TEXT_READ_MAX_BYTES } from './agentOps'
 import { clientName, type ActivityCall, type AgentActivity } from './agentActivity'
 import { savedOf, targetSession } from './agentTarget'
 import * as local from './localOps'
+import { localGuard, skippingFs } from './localPolicy'
 import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
 import type { UiContextStore } from './uiContext'
 import type { JobTracker } from './jobTracker'
@@ -129,7 +130,8 @@ const NEXT: Record<string, string> = {
   BUSY: 'Wait for the running jobs with wait_for_jobs (the user can cancel them in the app).',
   AMBIGUOUS: 'Pass server with one of the user@host:port keys listed.',
   STOPPED_BY_USER: 'Do not retry; tell the user and wait for instructions.',
-  FORBIDDEN: 'Do not try another way to read it; tell the user.',
+  FORBIDDEN:
+    'Do not try another way around it; tell the user and ask them to do it in the file manager.',
   TOO_LARGE:
     'Download the file with download, then read the part you need with local_read_text_file.',
   NOT_TEXT: 'Download the file with download instead of reading it as text.',
@@ -169,24 +171,25 @@ const remotePath = z
   )
 
 /**
- * 로컬 경로는 이 OS의 절대경로만, 제어문자와 `..` 세그먼트(`/`·`\` 모두) 없이(K4).
+ * 로컬 경로는 이 OS의 절대경로만, 제어문자·눈에 안 보이는 서식 문자(방향 바꿈, 폭 없는 공백)와 `..` 세그먼트(`/`·`\`
+ * 모두) 없이(K4). 끝 구분자는 허용한다: 모델이 흔히 붙이고, 로컬 도구는 모두 `path.resolve`한 경로로 일한다.
  * `\\host\share`·`//host` 같은 네트워크 경로도 거절한다: Windows에서 stat만으로 SMB 접속이 열려 NTLM 해시가 나간다.
  */
-const localPath = z.string().refine(
-  (p) =>
-    isAbsolute(p) &&
-    !/^[\\/]{2}/.test(p) &&
-    // 끝 구분자는 링크를 가리키는 경로에서 rm이 링크 대신 그 대상을 따라가게 한다. 드라이브 루트만 허용한다.
-    (p === parse(p).root || !/[\\/]$/.test(p)) &&
-    !/\p{Cc}/u.test(p) &&
-    !p.split(/[\\/]/).includes('..'),
-  {
-    message:
-      "Use an absolute local path without '..' segments, e.g. /home/me/Downloads or " +
-      'C:\\Users\\me\\Downloads. Paths cannot contain control characters, end with a path ' +
-      'separator (except a drive root) or be network paths starting with \\\\ or //.'
-  }
-)
+const localPath = z
+  .string()
+  .refine(
+    (p) =>
+      isAbsolute(p) &&
+      !/^[\\/]{2}/.test(p) &&
+      !/[\p{Cc}\p{Cf}]/u.test(p) &&
+      !p.split(/[\\/]/).includes('..'),
+    {
+      message:
+        "Use an absolute local path without '..' segments, e.g. /home/me/Downloads or " +
+        'C:\\Users\\me\\Downloads. Paths cannot contain control or invisible formatting ' +
+        'characters or be network paths starting with \\\\ or //.'
+    }
+  )
 
 /** 호출당 경로 100개 상한(K4) */
 const pathList = <T extends z.ZodType>(item: T, max = 100): z.ZodArray<T> =>
@@ -537,6 +540,9 @@ const TOOLS = [
       server: targetServer
     }),
     async run({ remotePaths, localDir, server }, deps) {
+      // 내장 에이전트가 받을 곳은 구역(홈의 점 폴더, 시스템 폴더, .git/hooks …)일 수 없다
+      if (deps.audience === 'builtin')
+        await localGuard(deps.protectedPaths).check(localDir, 'plain')
       const started = await ops.download(deps, remotePaths, localDir, server)
       deps.track?.(started.ids)
       return transferResult(deps, started)
@@ -559,7 +565,13 @@ const TOOLS = [
       server: targetServer
     }),
     async run({ localPaths, remoteDir, overwrite, server }, deps) {
-      const started = await ops.upload(deps, localPaths, remoteDir, overwrite, server)
+      // 내장 에이전트는 구역과 비밀 이름의 파일을 올리지 못한다: 직접 가리키면 거절하고, 폴더 안의 것은 건너뛴다
+      const guard = deps.audience === 'builtin' ? localGuard(deps.protectedPaths) : undefined
+      const skipped: Array<{ path: string; reason: string }> = []
+      if (guard) for (const p of localPaths) await guard.check(p, 'export')
+      const planDeps = guard ? { ...deps, localFs: skippingFs(deps.localFs, guard, skipped) } : deps
+      const started = await ops.upload(planDeps, localPaths, remoteDir, overwrite, server)
+      started.plan.skipped.push(...skipped)
       deps.track?.(started.ids)
       return transferResult(deps, started, { overwrites: started.plan.overwrites })
     }
@@ -595,7 +607,8 @@ const TOOLS = [
     builtinOnly: true,
     description:
       'List a folder on this computer: folders first, then names in order, with size and ' +
-      'modification time. Returns at most `limit` entries; `total` counts all matches.',
+      'modification time. Returns at most `limit` entries; `total` counts all matches. Protected ' +
+      'locations give FORBIDDEN and protected entries are left out.',
     input: z.object({
       path: localPath.describe('Absolute local folder'),
       nameContains: z.string().default('').describe('Case-insensitive part of the name'),
@@ -603,7 +616,11 @@ const TOOLS = [
     }),
     async run({ path, nameContains, limit }, deps) {
       const stopped = (): boolean => deps.stopped?.() === true
-      return jsonResult({ path, ...(await local.listLocal(path, nameContains, limit, stopped)) })
+      const guard = localGuard(deps.protectedPaths)
+      return jsonResult({
+        path,
+        ...(await local.listLocal(guard, path, nameContains, limit, stopped))
+      })
     }
   }),
 
@@ -614,8 +631,8 @@ const TOOLS = [
       'Create a folder, and any missing parent folders, on this computer. An existing folder (or a ' +
       'link to one) is fine; a file with that name gives TARGET_EXISTS.',
     input: z.object({ path: localPath.describe('Absolute path of the new folder') }),
-    async run({ path }) {
-      await local.createLocalDirectory(path)
+    async run({ path }, deps) {
+      await local.createLocalDirectory(localGuard(deps.protectedPaths), path)
       return jsonResult({ created: path })
     }
   }),
@@ -631,8 +648,8 @@ const TOOLS = [
       from: localPath.describe('Absolute path of the existing file or folder'),
       to: localPath.describe('Absolute new path')
     }),
-    async run({ from, to }) {
-      await local.renameLocal(from, to)
+    async run({ from, to }, deps) {
+      await local.renameLocal(localGuard(deps.protectedPaths), from, to)
       return jsonResult({ renamed: { from, to } })
     }
   }),
@@ -642,14 +659,21 @@ const TOOLS = [
     builtinOnly: true,
     description:
       'Copy a file or folder (recursively) on this computer to a new path. It never overwrites or ' +
-      'merges: if `to` exists you get TARGET_EXISTS.',
+      'merges: if `to` exists you get TARGET_EXISTS. Protected locations (dot folders under home, ' +
+      '~/Library, system folders) give FORBIDDEN; inside a folder, secret-looking files (.env*, ' +
+      'id_*, *.pem, *.key, *.p12, *_history) and protected items are skipped and listed in `skipped`.',
     input: z.object({
       from: localPath.describe('Absolute path of the existing file or folder'),
       to: localPath.describe('Absolute path of the copy')
     }),
     async run({ from, to }, deps) {
-      await local.copyLocal(from, to, () => deps.stopped?.() === true)
-      return jsonResult({ copied: { from, to } })
+      const skipped = await local.copyLocal(
+        localGuard(deps.protectedPaths),
+        from,
+        to,
+        () => deps.stopped?.() === true
+      )
+      return jsonResult({ copied: { from, to }, skipped })
     }
   }),
 
@@ -663,7 +687,11 @@ const TOOLS = [
       'deleted if any path is missing.',
     input: z.object({ paths: pathList(localPath).describe('Absolute paths to delete') }),
     async run({ paths }, deps) {
-      const deleted = await local.deleteLocal(paths, () => deps.stopped?.() === true)
+      const deleted = await local.deleteLocal(
+        localGuard(deps.protectedPaths),
+        paths,
+        () => deps.stopped?.() === true
+      )
       return jsonResult({ deleted })
     }
   }),
@@ -675,11 +703,15 @@ const TOOLS = [
     description:
       `Read a text file on this computer (UTF-8). Returns at most ${TEXT_READ_MAX_BYTES} bytes: ` +
       '`truncated: true` means the file is longer. Binary files give NOT_TEXT. Folders that hold ' +
-      "secrets (~/.ssh, ~/.aws, ~/.config, browser profiles, this app's data) give FORBIDDEN. " +
+      "secrets or system files (dot folders and files under home, ~/Library, this app's data, " +
+      'system folders) give FORBIDDEN. ' +
       'The contents reach the model, so read only what the user asked about.',
     input: z.object({ path: localPath.describe('Absolute local file') }),
     async run({ path }, deps) {
-      return jsonResult({ path, ...(await local.readLocalText(path, deps.protectedPaths)) })
+      return jsonResult({
+        path,
+        ...(await local.readLocalText(localGuard(deps.protectedPaths), path))
+      })
     }
   }),
 

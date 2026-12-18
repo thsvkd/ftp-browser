@@ -1,6 +1,6 @@
-import { remoteExists, retryResends } from './agentOps'
+import { relayCollides, remoteExists, retryResends, uploadCollides } from './agentOps'
 import type { AgentDeps } from './agentOps'
-import { localExists } from './localOps'
+import { localExists, localIsDirectory } from './localOps'
 
 /**
  * 도구 호출의 위험도 5단계(builtin-agent B8). `overwrite`는 도구 하나의 고정값이 아니라 호출마다 대상을 보고
@@ -46,6 +46,7 @@ export const riskOfTool = (name: string): StaticRisk =>
   Object.hasOwn(RISK_OF, name) ? RISK_OF[name] : 'delete'
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
+const strings = (value: unknown): string[] => (Array.isArray(value) ? (value as string[]) : [])
 const server = (value: unknown): number | string | undefined =>
   typeof value === 'number' || typeof value === 'string' ? value : undefined
 
@@ -56,7 +57,10 @@ const server = (value: unknown): number | string | undefined =>
  * - `overwrite: true`인 업로드·서버 간 복사는 지금 충돌이 있든 없든 `overwrite`다. 승인을 기다리는 동안 생긴
  *   파일을 실행이 덮어쓰지 않게, 위험도를 호출이 정한다. `overwrite`가 아닌 호출은 실행할 때 계획을 다시 읽고
  *   있는 파일을 건너뛴다(builtin-agent B11).
- * - 이름 변경·복사는 대상이 이미 있으면 `overwrite`다(도구 자체는 TARGET_EXISTS로 거절한다).
+ * - 업로드·서버 간 복사는 대소문자만 다른 이름이 받는 쪽에 이미 있어도 `overwrite`다: IIS 같은 서버는 그것을
+ *   덮어쓴다(실행의 충돌 검사는 정확한 이름만 본다).
+ * - 이름 변경·복사는 대상이 이미 있으면 `overwrite`다(도구 자체는 TARGET_EXISTS로 거절한다). 로컬 폴더를
+ *   옮기는 것도 `overwrite`다.
  * 대상을 확인하다 실패하면(연결 끊김 등) 낮은 단계로 물러서지 않고 그 오류를 그대로 던진다.
  */
 export async function classifyCall(
@@ -67,8 +71,26 @@ export async function classifyCall(
   const base = riskOfTool(tool)
   switch (tool) {
     case 'upload':
+      return args.overwrite === true ||
+        (await uploadCollides(
+          deps,
+          strings(args.localPaths),
+          str(args.remoteDir),
+          server(args.server)
+        ))
+        ? 'overwrite'
+        : base
     case 'copy_between_servers':
-      return args.overwrite === true ? 'overwrite' : base
+      return args.overwrite === true ||
+        (await relayCollides(
+          deps,
+          strings(args.remotePaths),
+          server(args.sourceServer) ?? '',
+          str(args.destDir),
+          server(args.server)
+        ))
+        ? 'overwrite'
+        : base
     case 'rename':
       return (await remoteExists(deps, str(args.to), server(args.server))) ? 'overwrite' : base
     case 'retry_jobs':
@@ -77,6 +99,9 @@ export async function classifyCall(
         ? 'overwrite'
         : base
     case 'local_rename':
+      // 폴더를 옮기면 그 안의 것이 한꺼번에 사라져 보인다: 뒤이은 삭제 카드가 가리키는 이름이 달라진다
+      if (await localIsDirectory(str(args.from))) return 'overwrite'
+      return (await localExists(str(args.to))) ? 'overwrite' : base
     case 'local_copy':
       return (await localExists(str(args.to))) ? 'overwrite' : base
     default:

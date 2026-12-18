@@ -392,6 +392,80 @@ export async function remoteExists(
 }
 
 /**
+ * 서버 간 전송의 보내는 쪽과 받는 쪽 연결. 보내는 쪽을 고르는 일이 마지막 사용 연결을 바꿔 받는 쪽과 같아지지
+ * 않게 peek로 고른다. `server`가 없고 연결이 보내는 쪽 말고 하나뿐이면 그것이 받는 쪽이다. `remember`가 거짓이면
+ * (위험도 분류) 마지막 사용 연결을 바꾸지 않는다.
+ */
+function relayEnds(
+  deps: AgentDeps,
+  sourceServer: number | string,
+  server: number | string | undefined,
+  remember: boolean
+): { src: AgentSession; dst: AgentSession } {
+  const src = peekSession(deps, sourceServer)
+  const others = deps.connections.connectedKeys().filter((key) => key !== src.key)
+  const dst =
+    server === undefined && others.length === 1
+      ? deps.connections.get(others[0])!
+      : (remember ? targetSession : peekSession)(deps, server)
+  if (src.key === dst.key) {
+    throw new AgentError(
+      'INVALID_PATH',
+      'Source and destination are the same server: use rename to move within one server.'
+    )
+  }
+  return { src, dst }
+}
+
+/**
+ * 계획한 새 항목 중 대소문자만 다른 이름이 받는 폴더에 이미 있는 것이 있는가. IIS 같은 서버는 이름의 대소문자를
+ * 가리지 않아 그 STOR이 있던 파일을 덮어쓴다(위험도 분류용: 실행의 충돌 검사는 정확한 이름만 본다). 폴더마다
+ * 목록을 한 번만 읽는다. 아직 없는 폴더는 비어 있는 것으로 본다.
+ */
+async function collidesIgnoringCase(
+  lister: Pick<PlanDeps, 'list'>,
+  items: Array<{ remotePath: string }>
+): Promise<boolean> {
+  const byDir = new Map<string, string[]>()
+  for (const { remotePath } of items) {
+    const dir = posix.dirname(remotePath)
+    byDir.set(dir, [...(byDir.get(dir) ?? []), posix.basename(remotePath).toLowerCase()])
+  }
+  for (const [dir, names] of byDir) {
+    const { entries } = await lister.list(dir).catch(() => ({ entries: [] }))
+    const have = new Set(entries.map((e) => e.name.toLowerCase()))
+    if (names.some((name) => have.has(name))) return true
+  }
+  return false
+}
+
+/** 이 업로드가 대소문자만 다른 원격 이름을 덮어쓰는가(위험도 분류용, 마지막 사용 연결을 바꾸지 않는다) */
+export async function uploadCollides(
+  deps: AgentDeps,
+  localPaths: string[],
+  remoteDir: string,
+  server?: number | string
+): Promise<boolean> {
+  const session = peekSession(deps, server)
+  const planned = await planUpload(planDeps(deps, session), localPaths, remoteDir)
+  return collidesIgnoringCase(haltingLister(deps, session.manager), planned.items)
+}
+
+/** 이 서버 간 복사가 대소문자만 다른 받는 쪽 이름을 덮어쓰는가(위험도 분류용) */
+export async function relayCollides(
+  deps: AgentDeps,
+  remotePaths: string[],
+  sourceServer: number | string,
+  destDir: string,
+  server?: number | string
+): Promise<boolean> {
+  const { src, dst } = relayEnds(deps, sourceServer, server, false)
+  const dstLister = haltingLister(deps, dst.manager)
+  const planned = await planRelay(haltingLister(deps, src.manager), dstLister, remotePaths, destDir)
+  return collidesIgnoringCase(dstLister, planned.items)
+}
+
+/**
  * 원격 파일 A를 다른 연결 B의 폴더로 서버 간 전송한다(RelayLane, 로컬 디스크를 거치지 않는다). 받는 쪽에 있는
  * 파일은 `overwrite`가 아니면 건너뛴다. 같은 서버는 rename으로 옮기게 한다.
  */
@@ -403,20 +477,7 @@ export async function copyBetweenServers(
   overwrite: boolean,
   server?: number | string
 ): Promise<{ ids: string[]; plan: TransferPlan }> {
-  // 보내는 쪽을 고르는 일이 마지막 사용 연결을 바꿔 받는 쪽과 같아지지 않게 peek로 고른다. `server`가 없고
-  // 연결이 보내는 쪽 말고 하나뿐이면 그것이 받는 쪽이다.
-  const src = peekSession(deps, sourceServer)
-  const others = deps.connections.connectedKeys().filter((key) => key !== src.key)
-  const dst =
-    server === undefined && others.length === 1
-      ? deps.connections.get(others[0])!
-      : targetSession(deps, server)
-  if (src.key === dst.key) {
-    throw new AgentError(
-      'INVALID_PATH',
-      'Source and destination are the same server: use rename to move within one server.'
-    )
-  }
+  const { src, dst } = relayEnds(deps, sourceServer, server, true)
   const planned = await planRelay(
     haltingLister(deps, src.manager),
     haltingLister(deps, dst.manager),

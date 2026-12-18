@@ -14,6 +14,7 @@ import {
 import { TEXT_READ_MAX_BYTES } from './agentOps'
 import { classifyCall } from './riskPolicy'
 import { copyLocal, listLocal } from './localOps'
+import { localGuard } from './localPolicy'
 
 let h: Harness
 let client: Client
@@ -170,18 +171,20 @@ describe('local_delete', () => {
     }
   )
 
-  it('rejects a trailing separator so a link to a folder is never followed', async () => {
+  it('deletes the link itself for a path with a trailing separator, never the folder it points to', async () => {
     // covers: Test-1412
     await fs.writeFile(path.join(home, 'keep.txt'), 'k')
     const link = at('home-link')
     await fs.symlink(home, link)
-    for (const target of [`${link}${path.sep}`, `${home}${path.sep}`]) {
-      const result = await call(client, 'local_delete', { paths: [target] })
-      expect(result.isError, target).toBe(true)
-      expect(textOf(result), target).toMatch(/absolute local path/)
-    }
-    // 링크 자체를 지우는 것은 링크가 가리키는 폴더를 건드리지 않는다
-    expect(dataOf(await call(client, 'local_delete', { paths: [link] }))).toEqual({ deleted: 1 })
+    // 끝 구분자는 정리되어 링크 자체를 지운다(rm이 링크를 따라가지 않는다)
+    expect(dataOf(await call(client, 'local_delete', { paths: [`${link}${path.sep}`] }))).toEqual({
+      deleted: 1
+    })
+    expect(await exists(link)).toBe(false)
+    expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
+    // 홈 폴더 자체는 끝 구분자를 붙여도 거절된다
+    const result = await call(client, 'local_delete', { paths: [`${home}${path.sep}`] })
+    expect(textOf(result)).toMatch(/^INVALID_PATH/)
     expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
   })
 
@@ -331,10 +334,10 @@ describe('local folders and stopped calls', () => {
     await fs.writeFile(at('src', 'b'), 'b')
     const stopped = (): boolean => true
 
-    await expect(listLocal(at('src'), '', 10, stopped)).rejects.toMatchObject({
+    await expect(listLocal(localGuard(), at('src'), '', 10, stopped)).rejects.toMatchObject({
       code: 'STOPPED_BY_USER'
     })
-    await expect(copyLocal(at('src'), at('dst'), stopped)).rejects.toMatchObject({
+    await expect(copyLocal(localGuard(), at('src'), at('dst'), stopped)).rejects.toMatchObject({
       code: 'STOPPED_BY_USER'
     })
     expect(await exists(at('dst', 'b'))).toBe(false)

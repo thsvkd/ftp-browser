@@ -102,8 +102,8 @@ describe('classifyCall', () => {
   it('rates a server copy as overwrite exactly when the call asks to overwrite', async () => {
     // covers: Test-1399
     const other = connKey('b.local', 21, 'me')
-    h.connections.add(other)
-    h.remote.addDir('/src').addFile('/src/f')
+    h.connections.add(other).addDir('/src').addFile('/src/f')
+    h.remote.addDir('/dst')
     const copy = (overwrite?: boolean): Promise<string> =>
       classifyToolCall(
         'copy_between_servers',
