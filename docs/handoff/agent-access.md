@@ -25,7 +25,9 @@
 | K7  | **설정 화면**: 1단계 "Agent access (MCP)" 섹션(토글, 엔드포인트, Claude Code 등록 명령 복사, 토큰 재발급)에 **CLI 실행 명령 복사** 한 줄을 더한다(설치기 없이, 실행 파일·`ftpb.cjs` 절대경로로 만든 명령)                                                                                                                                                                                                                                                                                                      |
 | K8  | 함께 들어간 다른 작업은 그대로 둔다: 썸네일 뷰포트 우선순위, 업로드 진행률, 저장 비밀번호 암호화, GUI 접근성, `AGENTS.md`                                                                                                                                                                                                                                                                                                                                                                                      |
 
-## 2. 도구 12개
+## 2. 도구
+
+처음 12개는 이 문서의 K2가 정한 것이다. 그 뒤 12개는 내장 에이전트가 쓰려고 더했고(`builtin-agent.md` B14), 외부 에이전트도 같은 목록을 본다. 위험도는 `riskPolicy.ts`의 `RISK_OF` 한 곳에서 정한다.
 
 | 도구                 | 위험도              | 동작                                                                                                                                                                                                    |
 | -------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -41,6 +43,18 @@
 | `download`           | changes state       | 원격 파일·폴더(재귀) → 로컬 폴더(없으면 생성). 이름은 `toLocalFileName`으로 정리, 기존 파일은 건너뜀. batch id 반환                                                                                     |
 | `upload`             | uploads local files | 로컬 파일·폴더(재귀) → 원격 폴더. `overwrite`(기본 false)가 아니면 원격에 있는 파일은 건너뜀. batch id 반환                                                                                             |
 | `delete`             | DESTRUCTIVE         | 원격 파일·폴더(재귀) 삭제. 파일 작업 패널에 보이고, 최대 45초 기다린 뒤 결과 또는 작업 id                                                                                                               |
+| `local_list_directory` | read-only         | 로컬 폴더 목록(폴더 먼저), `nameContains`·`limit`                                                                                 |
+| `local_create_directory` | changes state   | 로컬 폴더 생성(부모 포함). 같은 이름의 파일이 있으면 `TARGET_EXISTS`                                                              |
+| `local_rename`       | changes state       | 로컬 이름변경·이동(다른 드라이브로는 안 됨). 대상이 있으면 `TARGET_EXISTS`                                                       |
+| `local_copy`         | changes state       | 로컬 파일·폴더(재귀) 복사. 덮어쓰지도 합치지도 않고, 대상이 있으면 `TARGET_EXISTS`                                               |
+| `local_delete`       | DESTRUCTIVE         | 로컬 파일·폴더(재귀) 영구 삭제(휴지통 없음). 하나라도 없으면 아무것도 안 지움. 드라이브 루트와 홈 폴더는 `INVALID_PATH`          |
+| `local_read_text_file` | read-only         | 로컬 텍스트 파일(UTF-8), 최대 256 KiB(`TEXT_READ_MAX_BYTES`)에서 잘라 `truncated`로 알림. 이진 파일은 `NOT_TEXT`                  |
+| `read_text_file`     | read-only           | 원격 텍스트 파일, 같은 상한. 4 MiB가 넘는 파일은 받지 않고 `TOO_LARGE`(앞부분만 받으면 메인 연결이 어긋날 수 있다)               |
+| `search`             | read-only           | 원격 폴더 아래 이름 검색(너비 우선, `maxDepth` 기본 5·최대 10, 폴더 500개, 결과 `limit`). `limitReached`·`unreadable`을 알림      |
+| `copy_between_servers` | uploads local files | 연결된 원격 서버 간 복사(RelayLane, 로컬 디스크를 거치지 않음). `overwrite`가 아니면 받는 쪽에 있는 파일은 건너뜀. batch id 반환 |
+| `cancel_jobs`        | changes state       | 전송·묶음·파일 작업 id를 취소(사용자가 시작한 것 포함). 끝난 것은 그대로, 모르는 id는 `unknown`                                  |
+| `retry_jobs`         | changes state       | 실패·취소된 전송만 다시 시도. 나머지는 `skipped`, 모르는 id는 `unknown`                                                          |
+| `chmod`              | changes state       | 원격 `SITE CHMOD`(8진수 3~4자리). 서버가 지원하지 않으면 오류                                                                    |
 
 모든 도구 설명은 원격 이름·내용이 신뢰할 수 없는 데이터라고 밝힌다. 오류는 `CODE: 메시지 + 다음 행동`의 `isError` 결과다.
 
