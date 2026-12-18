@@ -1,4 +1,4 @@
-import { remoteExists, relayWouldOverwrite, uploadWouldOverwrite } from './agentOps'
+import { remoteExists } from './agentOps'
 import type { AgentDeps } from './agentOps'
 import { localExists } from './localOps'
 
@@ -44,14 +44,18 @@ export const RISK_OF: Record<string, StaticRisk> = {
 export const riskOfTool = (name: string): StaticRisk =>
   Object.hasOwn(RISK_OF, name) ? RISK_OF[name] : 'delete'
 
-const strings = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')
 const server = (value: unknown): number | string | undefined =>
   typeof value === 'number' || typeof value === 'string' ? value : undefined
 
 /**
- * 호출의 실제 위험도. 고정 위험도에서 출발해, 대상이 이미 있어 덮어쓰게 되는 호출만 `overwrite`로 올린다.
+ * 호출의 실제 위험도. `args`는 도구 입력 스키마를 통과한 것이어야 한다(`classifyToolCall`이 거치게 한다). 분류는
+ * 마지막 사용 연결을 바꾸지 않는다.
+ *
+ * - `overwrite: true`인 업로드·서버 간 복사는 지금 충돌이 있든 없든 `overwrite`다. 승인을 기다리는 동안 생긴
+ *   파일을 실행이 덮어쓰지 않게, 위험도를 호출이 정한다. `overwrite`가 아닌 호출은 실행할 때 계획을 다시 읽고
+ *   있는 파일을 건너뛴다(builtin-agent B11).
+ * - 이름 변경·복사는 대상이 이미 있으면 `overwrite`다(도구 자체는 TARGET_EXISTS로 거절한다).
  * 대상을 확인하다 실패하면(연결 끊김 등) 낮은 단계로 물러서지 않고 그 오류를 그대로 던진다.
  */
 export async function classifyCall(
@@ -62,26 +66,8 @@ export async function classifyCall(
   const base = riskOfTool(tool)
   switch (tool) {
     case 'upload':
-      return args.overwrite === true &&
-        (await uploadWouldOverwrite(
-          deps,
-          strings(args.localPaths),
-          str(args.remoteDir),
-          server(args.server)
-        ))
-        ? 'overwrite'
-        : base
     case 'copy_between_servers':
-      return args.overwrite === true &&
-        (await relayWouldOverwrite(
-          deps,
-          strings(args.remotePaths),
-          server(args.sourceServer),
-          str(args.destDir),
-          server(args.server)
-        ))
-        ? 'overwrite'
-        : base
+      return args.overwrite === true ? 'overwrite' : base
     case 'rename':
       return (await remoteExists(deps, str(args.to), server(args.server))) ? 'overwrite' : base
     case 'local_rename':

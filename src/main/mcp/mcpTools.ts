@@ -12,7 +12,7 @@ import { TEXT_READ_MAX_BYTES } from './agentOps'
 import { clientName, type ActivityCall, type AgentActivity } from './agentActivity'
 import { savedOf, targetSession } from './agentTarget'
 import * as local from './localOps'
-import { riskOfTool, type StaticRisk } from './riskPolicy'
+import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
 import type { UiContextStore } from './uiContext'
 import type { JobTracker } from './jobTracker'
 
@@ -810,6 +810,22 @@ const TOOLS = [
     }
   })
 ]
+
+/**
+ * 호출의 위험도. 도구 입력 스키마로 검증한 인자만 분류하고 읽지 않은 원시 인자는 쓰지 않는다(Windows의
+ * `\\host\share`는 stat만으로 SMB에 접속해 NTLM 해시를 내보낸다). 모르는 도구는 가장 높은 단계다.
+ */
+export async function classifyToolCall(
+  name: string,
+  rawArgs: unknown,
+  deps: McpToolDeps
+): Promise<Risk> {
+  const def = TOOLS.find((d) => d.name === name)
+  if (!def) return riskOfTool(name)
+  const parsed = def.input.safeParse(rawArgs)
+  if (!parsed.success) throw new ops.AgentError('INVALID_INPUT', sanitize(parsed.error.message))
+  return classifyCall(name, parsed.data, deps)
+}
 
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */
 export function createMcpToolServer(deps: McpToolDeps): McpServer {

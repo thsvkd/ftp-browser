@@ -8,8 +8,17 @@ import type { Client } from '@modelcontextprotocol/client'
 vi.mock('electron', () => ({ app: { getPath: vi.fn(() => os.tmpdir()) } }))
 
 import { LocalFileSystem } from '../local/LocalFileSystem'
+import { connKey, type ConnKey } from '@shared/connKey'
 import { classifyCall, RISK_OF, riskOfTool } from './riskPolicy'
-import { connectClient, createHarness, type Harness } from './__fixtures__/agentHarness'
+import { classifyToolCall } from './mcpTools'
+import {
+  call,
+  connectClient,
+  createHarness,
+  dataOf,
+  textOf,
+  type Harness
+} from './__fixtures__/agentHarness'
 
 let h: Harness
 let client: Client
@@ -57,13 +66,13 @@ describe('risk table', () => {
 })
 
 describe('classifyCall', () => {
-  it('upgrades an upload to overwrite only when it replaces a file that exists on the server', async () => {
+  it('rates an upload as overwrite exactly when the call asks to overwrite, whatever exists now', async () => {
     // covers: Test-1399
     await fs.writeFile(at('a.txt'), 'a')
     await fs.writeFile(at('b.txt'), 'b')
     h.remote.addDir('/dest').addFile('/dest/a.txt')
     const upload = (names: string[], overwrite?: boolean): Promise<string> =>
-      classifyCall(
+      classifyToolCall(
         'upload',
         { localPaths: names.map((n) => at(n)), remoteDir: '/dest', overwrite },
         h.deps
@@ -72,15 +81,93 @@ describe('classifyCall', () => {
     expect(await upload(['a.txt'])).toBe('upload')
     expect(await upload(['a.txt'], false)).toBe('upload')
     expect(await upload(['a.txt'], true)).toBe('overwrite')
-    expect(await upload(['b.txt'], true)).toBe('upload')
-    expect(await upload(['a.txt', 'b.txt'], true)).toBe('overwrite')
+    // 승인을 기다리는 동안 파일이 생겨도 실행이 덮어쓰지 않도록, 지금 충돌이 없어도 같은 단계다
+    expect(await upload(['b.txt'], true)).toBe('overwrite')
   })
 
-  it('treats a remote rename onto an existing name as overwrite', async () => {
+  it('never lets a call without overwrite replace a file that appeared after classification', async () => {
+    // covers: Test-1399
+    await fs.writeFile(at('late.txt'), 'late')
+    h.remote.addDir('/dest')
+    const args = { localPaths: [at('late.txt')], remoteDir: '/dest' }
+    expect(await classifyToolCall('upload', args, h.deps)).toBe('upload')
+
+    h.remote.addFile('/dest/late.txt')
+    const result = dataOf<{ skippedTotal: number }>(await call(client, 'upload', args))
+
+    expect(result.skippedTotal).toBe(1)
+    expect(h.queue.enqueueBatch.mock.calls.flatMap(([, items]) => items)).toEqual([])
+  })
+
+  it('rates a server copy as overwrite exactly when the call asks to overwrite', async () => {
+    // covers: Test-1399
+    const other = connKey('b.local', 21, 'me')
+    h.connections.add(other)
+    h.remote.addDir('/src').addFile('/src/f')
+    const copy = (overwrite?: boolean): Promise<string> =>
+      classifyToolCall(
+        'copy_between_servers',
+        {
+          remotePaths: ['/src/f'],
+          sourceServer: other,
+          destDir: '/dst',
+          overwrite,
+          server: h.remote.getConnKey()
+        },
+        h.deps
+      )
+
+    expect(await copy()).toBe('upload')
+    expect(await copy(true)).toBe('overwrite')
+  })
+
+  it('classifies without moving the last-used connection, and only from validated input', async () => {
+    // covers: Test-1399
+    const second = connKey('b.local', 21, 'me')
+    h.connections.add(second).addDir('/d').addFile('/d/b')
+    const first = h.remote.getConnKey() as ConnKey
+    h.deps.target.last = first
+
+    expect(
+      await classifyToolCall('rename', { from: '/d/a', to: '/d/b', server: second }, h.deps)
+    ).toBe('overwrite')
+    expect(h.deps.target.last).toBe(first)
+
+    // 검증을 통과하지 못한 인자는 읽지 않고 거절한다(Windows의 \\host\share는 stat만으로 SMB에 접속한다)
+    await expect(
+      classifyToolCall('local_rename', { from: at('a'), to: '\\\\evil\\share\\x' }, h.deps)
+    ).rejects.toThrow(/INVALID_INPUT|absolute local path/)
+    await expect(
+      classifyToolCall('rename', { from: '/a', to: 'relative' }, h.deps)
+    ).rejects.toThrow()
+  })
+
+  it('lets a server copy without server name the only other connection as its destination', async () => {
+    // covers: Test-1399
+    const other = connKey('b.local', 21, 'me')
+    h.connections.add(other).addDir('/dst')
+    h.remote.addDir('/src').addFile('/src/f')
+
+    const result = await call(client, 'copy_between_servers', {
+      remotePaths: ['/src/f'],
+      sourceServer: h.remote.getConnKey(),
+      destDir: '/dst'
+    })
+
+    expect(result.isError, textOf(result)).toBeFalsy()
+    expect(h.hub.enqueueRelay.mock.calls[0].slice(0, 2)).toEqual([h.remote.getConnKey(), other])
+  })
+
+  it('treats a remote rename onto an existing name, even one that differs only in case, as overwrite', async () => {
     // covers: Test-1399
     h.remote.addDir('/d').addFile('/d/a').addFile('/d/b')
     expect(await classifyCall('rename', { from: '/d/a', to: '/d/b' }, h.deps)).toBe('overwrite')
+    expect(await classifyCall('rename', { from: '/d/a', to: '/d/B' }, h.deps)).toBe('overwrite')
     expect(await classifyCall('rename', { from: '/d/a', to: '/d/c' }, h.deps)).toBe('write')
+    // IIS 같은 서버는 RNTO로 대소문자만 다른 이름도 덮어쓴다: 실행도 같은 기준으로 거절한다
+    const clash = await call(client, 'rename', { from: '/d/a', to: '/d/B' })
+    expect(textOf(clash)).toMatch(/^TARGET_EXISTS/)
+    expect(h.remote.rename).not.toHaveBeenCalled()
   })
 
   it('rates local delete as delete, and a local rename or copy onto an existing path as overwrite', async () => {

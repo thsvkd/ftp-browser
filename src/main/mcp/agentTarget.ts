@@ -99,3 +99,11 @@ export function resolveTarget(deps: AgentDeps, server?: number | string): ConnKe
 export function targetSession(deps: AgentDeps, server?: number | string): AgentSession {
   return deps.connections.get(resolveTarget(deps, server))!
 }
+
+/**
+ * 마지막 사용 연결(`target.last`)을 바꾸지 않고 연결을 고른다. 위험도 분류처럼 호출이 승인되기 전에 대상을 읽는
+ * 일이 거부된 호출 뒤의 기본 서버를 바꾸지 않게 한다.
+ */
+export function peekSession(deps: AgentDeps, server?: number | string): AgentSession {
+  return targetSession({ ...deps, target: { last: deps.target.last } }, server)
+}

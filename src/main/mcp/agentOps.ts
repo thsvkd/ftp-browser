@@ -18,7 +18,7 @@ import type { LocalFileSystem } from '../local/LocalFileSystem'
 import type { OperationManager } from '../operation/OperationManager'
 import type { TransferHub } from '../transfer/TransferHub'
 import type { TransferQueue } from '../transfer/TransferQueue'
-import { targetSession } from './agentTarget'
+import { peekSession, targetSession } from './agentTarget'
 import {
   findRemote,
   outermost,
@@ -238,6 +238,17 @@ export async function createDirectory(
   }
 }
 
+/**
+ * 같은 폴더에 `path`와 이름이 같은 항목이 있는가. 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은 서버는
+ * 이름의 대소문자를 가리지 않아 RNTO·STOR이 다른 철자의 파일을 덮어쓴다. shortcut: 대소문자를 가리는 서버에서
+ * 서로 다른 두 파일이 대소문자만 다를 때도 거절하고 같은 파일의 대소문자만 바꾸는 이름 변경도 거절한다.
+ */
+async function nameTaken(lister: Pick<PlanDeps, 'list'>, path: string): Promise<boolean> {
+  const name = posix.basename(path).toLowerCase()
+  const { entries } = await lister.list(posix.dirname(path))
+  return entries.some((e) => e.name.toLowerCase() === name)
+}
+
 /** 많은 서버가 RNTO로 대상을 덮어쓴다. RNFR을 보내기 전에 대상이 없는지 확인한다(K4). */
 export async function renameRemote(
   deps: AgentDeps,
@@ -246,7 +257,7 @@ export async function renameRemote(
   server?: number | string
 ): Promise<void> {
   const { manager, fileOps } = targetSession(deps, server)
-  if ((await findRemote(haltingLister(deps, manager), [to], false)).length > 0) {
+  if (await nameTaken(haltingLister(deps, manager), to)) {
     throw new AgentError(
       'TARGET_EXISTS',
       `${to} already exists on the server; rename never overwrites.`
@@ -370,48 +381,14 @@ export async function upload(
   return { ids, plan }
 }
 
-/** 업로드가 `overwrite`로 원격에 이미 있는 파일을 실제로 바꾸는가(위험도 분류용, 큐에 넣지 않는다) */
-export async function uploadWouldOverwrite(
-  deps: AgentDeps,
-  localPaths: string[],
-  remoteDir: string,
-  server?: number | string
-): Promise<boolean> {
-  const planned = await planUpload(
-    planDeps(deps, targetSession(deps, server)),
-    localPaths,
-    remoteDir
-  )
-  return planned.conflicts.length > 0
-}
-
-/** 서버 간 복사가 받는 쪽에 이미 있는 파일을 바꾸는가(위험도 분류용) */
-export async function relayWouldOverwrite(
-  deps: AgentDeps,
-  remotePaths: string[],
-  sourceServer: number | string | undefined,
-  destDir: string,
-  server?: number | string
-): Promise<boolean> {
-  const src = targetSession(deps, sourceServer)
-  const dst = targetSession(deps, server)
-  const planned = await planRelay(
-    haltingLister(deps, src.manager),
-    haltingLister(deps, dst.manager),
-    remotePaths,
-    destDir
-  )
-  return planned.conflicts.length > 0
-}
-
-/** 그 경로가 원격에 있는가(위험도 분류용) */
+/** 그 경로가 원격에 있는가(위험도 분류용, 대소문자만 다른 이름도 있는 것으로 본다) */
 export async function remoteExists(
   deps: AgentDeps,
   remotePath: string,
   server?: number | string
 ): Promise<boolean> {
-  const { manager } = targetSession(deps, server)
-  return (await findRemote(haltingLister(deps, manager), [remotePath], false)).length > 0
+  const { manager } = peekSession(deps, server)
+  return nameTaken(haltingLister(deps, manager), remotePath)
 }
 
 /**
@@ -426,8 +403,14 @@ export async function copyBetweenServers(
   overwrite: boolean,
   server?: number | string
 ): Promise<{ ids: string[]; plan: TransferPlan }> {
-  const src = targetSession(deps, sourceServer)
-  const dst = targetSession(deps, server)
+  // 보내는 쪽을 고르는 일이 마지막 사용 연결을 바꿔 받는 쪽과 같아지지 않게 peek로 고른다. `server`가 없고
+  // 연결이 보내는 쪽 말고 하나뿐이면 그것이 받는 쪽이다.
+  const src = peekSession(deps, sourceServer)
+  const others = deps.connections.connectedKeys().filter((key) => key !== src.key)
+  const dst =
+    server === undefined && others.length === 1
+      ? deps.connections.get(others[0])!
+      : targetSession(deps, server)
   if (src.key === dst.key) {
     throw new AgentError(
       'INVALID_PATH',
