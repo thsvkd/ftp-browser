@@ -26,6 +26,7 @@ interface MockClient {
   removeEmptyDir: ReturnType<typeof vi.fn>
   rename: ReturnType<typeof vi.fn>
   sendIgnoringError: ReturnType<typeof vi.fn>
+  send: ReturnType<typeof vi.fn>
   trackProgress: ReturnType<typeof vi.fn>
 }
 
@@ -48,6 +49,7 @@ function createMockManager(): {
     removeEmptyDir: vi.fn().mockResolvedValue(undefined),
     rename: vi.fn().mockResolvedValue(undefined),
     sendIgnoringError: vi.fn().mockResolvedValue({ code: 257, message: '257 OK' }),
+    send: vi.fn().mockResolvedValue({ code: 200, message: '200 OK' }),
     trackProgress: vi.fn()
   }
 
@@ -490,6 +492,7 @@ describe('FtpFileOperations', () => {
         removeEmptyDir: vi.fn(),
         rename: vi.fn(),
         sendIgnoringError: vi.fn(),
+        send: vi.fn(),
         trackProgress: vi.fn()
       }
     }
@@ -621,6 +624,42 @@ describe('FtpFileOperations', () => {
     it('emits "mkdir" mutation after mkdir', async () => {
       await ops.mkdir('/remote/parent/newdir')
       expect(lastMutation()).toEqual({ kind: 'mkdir', remotePath: '/remote/parent/newdir' })
+    })
+  })
+
+  describe('readFile and chmod (agent tools)', () => {
+    it('collects a remote file into a buffer and fails once it passes the byte limit', async () => {
+      // covers: Test-1438
+      mockClient.downloadTo.mockImplementation(async (sink: Writable, remote: string) => {
+        expect(remote).toBe('/remote/a.txt')
+        sink.write(Buffer.from('hello '))
+        sink.write(Buffer.from('world'))
+        sink.end()
+      })
+      expect((await ops.readFile('/remote/a.txt', 100)).toString()).toBe('hello world')
+
+      mockClient.downloadTo.mockImplementation(async (sink: Writable) => {
+        // basic-ftp는 싱크의 쓰기 오류로 downloadTo를 실패시킨다
+        await new Promise<void>((resolve, reject) => {
+          sink.on('error', () => {})
+          sink.write(Buffer.alloc(11), (err) => (err ? reject(err) : resolve()))
+        })
+      })
+      await expect(ops.readFile('/remote/a.txt', 10)).rejects.toThrow(/read limit/)
+    })
+
+    it('sends SITE CHMOD for the path and mode', async () => {
+      // covers: Test-1438
+      await ops.chmod('/remote/run.sh', '755')
+
+      expect(mockClient.send).toHaveBeenCalledWith('SITE CHMOD 755 /remote/run.sh')
+    })
+
+    it('refuses a mode that is not octal and a path with a line break before sending anything', async () => {
+      // covers: Test-1438
+      await expect(ops.chmod('/remote/a', '75x')).rejects.toThrow(/mode/)
+      await expect(ops.chmod('/remote/a\r\nDELE x', '755')).rejects.toThrow(/line break/)
+      expect(mockClient.send).not.toHaveBeenCalled()
     })
   })
 })
