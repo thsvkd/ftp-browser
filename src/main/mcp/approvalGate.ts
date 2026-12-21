@@ -3,7 +3,7 @@ import { homedir } from 'os'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import { connKey } from '@shared/connKey'
-import { AgentError, relayEnds, resolveServer, type AgentDeps } from './agentOps'
+import { AgentError, foldName, relayEnds, resolveServer, type AgentDeps } from './agentOps'
 import { peekSession } from './agentTarget'
 import type { Risk } from './riskPolicy'
 
@@ -70,8 +70,10 @@ export interface ApprovalRequest {
   /** `chmod`의 권한 값 */
   mode?: string
   jobIds?: string[]
-  /** `retry_jobs`·`cancel_jobs`가 건드리는 작업의 서버와 대상 */
+  /** `retry_jobs`·`cancel_jobs`가 건드리는 작업의 서버와 대상(서버마다 한 건은 싣는다) */
   jobs?: Array<{ server?: string; path: string }>
+  /** 카드에 싣지 못한 작업까지 포함해 호출이 건드리는 서버 전체 */
+  servers?: string[]
   /** 삭제는 휴지통이 없어 되돌릴 수 없다 */
   irreversible: boolean
   /** 삭제에는 "이 세션 동안 허용"이 없다(B12) */
@@ -180,9 +182,9 @@ function sessionSrcDir(
 ): string | undefined {
   const dirs = [...new Set(sourceDirs(tool, input, mod))]
   const home = tool === 'upload' ? mod.normalize(homedir()) : undefined
-  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] && dirs[0] !== home
-    ? dirs[0]
-    : undefined
+  // 대소문자를 가리지 않는 디스크에서 `/Users/ALICE`도 홈이다
+  const isHome = home !== undefined && dirs[0] !== undefined && foldName(dirs[0]) === foldName(home)
+  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] && !isHome ? dirs[0] : undefined
 }
 
 const needsSrc = (tool: string): boolean => tool === 'copy_between_servers' || tool === 'upload'
@@ -310,6 +312,12 @@ export function createApprovalGate(
     return typeof server === 'string' ? server : undefined
   }
 
+  /** 카드가 잘려도 서버마다 한 건은 앞에 오도록 늘어놓는다 */
+  function repsFirst<T extends { server?: string }>(jobs: T[]): T[] {
+    const firsts = jobs.filter((j, i) => jobs.findIndex((o) => o.server === j.server) === i)
+    return [...firsts, ...jobs.filter((j) => !firsts.includes(j))]
+  }
+
   /** 재시도·취소 카드가 가리킬 작업들 */
   function jobsOf(call: GateCall, ids: string[]): Array<{ server?: string; path: string }> {
     try {
@@ -346,7 +354,7 @@ export function createApprovalGate(
   function requestOf(call: GateCall, risk: Risk): ApprovalRequest {
     const { input } = call
     const jobIds = strings(input.ids)
-    const jobs = jobIds.length > 0 ? jobsOf(call, jobIds) : []
+    const jobs = repsFirst(jobIds.length > 0 ? jobsOf(call, jobIds) : [])
     const all = [...PATH_KEYS.flatMap((key) => strings(input[key])), ...jobs.map((j) => j.path)]
     const server = serverOf(call) ?? jobs[0]?.server
     const mode =
@@ -364,7 +372,12 @@ export function createApprovalGate(
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(jobIds.length > 0 ? { jobIds: jobIds.map(show) } : {}),
-      ...(jobs.length > 0 ? { jobs: jobs.slice(0, MAX_PATHS) } : {}),
+      ...(jobs.length > 0
+        ? {
+            jobs: jobs.slice(0, MAX_PATHS),
+            servers: [...new Set(jobs.flatMap((j) => j.server ?? []))]
+          }
+        : {}),
       irreversible: risk === 'delete',
       canAllowSession:
         risk !== 'delete' &&
@@ -570,11 +583,7 @@ export function createApprovalGate(
     dropServer(server: string): void {
       drops.set(server, (drops.get(server) ?? 0) + 1)
       for (const { request, finish } of [...pending.values()]) {
-        const touched = [
-          request.server,
-          request.sourceServer,
-          ...(request.jobs ?? []).map((j) => j.server)
-        ]
+        const touched = [request.server, request.sourceServer, ...(request.servers ?? [])]
         if (touched.includes(server)) finish('disconnected')
       }
       for (let i = grants.length - 1; i >= 0; i--)

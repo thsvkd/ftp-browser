@@ -939,6 +939,51 @@ describe('approvalGate hardening', () => {
     await retry.catch(() => undefined)
   })
 
+  // covers: Test-1523
+  it('keeps one job of every server on a card and closes it when a server of the cut-off jobs disconnects', async () => {
+    const jobs = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        id: `a${i}`,
+        server: 'me@a.lan:21',
+        remotePath: `/a/${i}`
+      })),
+      { id: 'b0', server: 'me@b.lan:21', remotePath: '/b/x' }
+    ]
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: jobs.map((j) => j.id) }),
+      deps: { transfers: { getAll: () => jobs } } as never
+    })
+    const outcome = expect(retry).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await settle()
+    expect(last().jobs).toHaveLength(50)
+    expect(last().jobs).toContainEqual({ server: 'me@b.lan:21', path: '/b/x' })
+    expect(last().paths).toContain('/b/x')
+    expect(last().servers).toEqual(['me@a.lan:21', 'me@b.lan:21'])
+    gate.dropServer('me@b.lan:21')
+    await outcome
+    expect(gate.pendingCount()).toBe(0)
+  })
+
+  // covers: Test-1524
+  it('does not give a session allowance for a home folder spelled in another case', async () => {
+    const upload = (localPaths: string[]): GateCall =>
+      callOf('upload', 'upload', { server: 'me@a.lan:21', remoteDir: '/incoming', localPaths })
+    const spellings = [homedir().toUpperCase()]
+    if (/k/i.test(homedir())) spellings.push(homedir().replace(/k/i, '\u212A'))
+    for (const home of spellings) {
+      const pending = gate.authorize(upload([path.join(home, 'a.txt')]))
+      await settle()
+      expect(last().canAllowSession).toBe(false)
+      gate.respond(last().id, 'deny')
+      await pending.catch(() => undefined)
+    }
+    const sub = gate.authorize(upload([path.join(homedir(), 'proj', 'a.txt')]))
+    await settle()
+    expect(last().canAllowSession).toBe(true)
+    gate.respond(last().id, 'deny')
+    await sub.catch(() => undefined)
+  })
+
   // covers: Test-1513
   it('escapes every default-ignorable character in a path', async () => {
     const pending = gate.authorize(
