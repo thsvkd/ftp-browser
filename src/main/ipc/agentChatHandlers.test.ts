@@ -566,6 +566,22 @@ describe('registerAgentChatHandlers', () => {
       expect(uiContext.get()?.selection).toEqual(['/pub/a.txt'])
     })
 
+    // covers: Test-1610
+    it('refuses a local tab path that is not absolute or holds control characters', async () => {
+      const ok = { kind: 'local', path: '/Users/me/Documents' }
+      for (const path of ['.', 'Documents', '', '/Users/me/\u0000x', '/Users/me/a\nb']) {
+        for (const bad of [
+          { active: { kind: 'local', path }, selection: [], tabs: [ok] },
+          { active: ok, selection: [], tabs: [{ kind: 'local', path }] }
+        ]) {
+          expect((await invoke('agent:ui-context', bad)).success, JSON.stringify(path)).toBe(false)
+        }
+      }
+      expect(
+        (await invoke('agent:ui-context', { active: ok, selection: [], tabs: [ok] })).success
+      ).toBe(true)
+    })
+
     // covers: Test-1579
     it('refuses a malformed report from the window and keeps the last good one', async () => {
       await data('agent:ui-context', tabs())
@@ -623,6 +639,37 @@ describe('registerAgentChatHandlers', () => {
       await expect(two).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
       expect(service.end).toHaveBeenCalledWith('claude')
       expect(await data('agent:approval-pending')).toEqual([])
+    })
+
+    // covers: Test-1609
+    it('forgets the tabs and the conversation state of the closed window, and cancels a sign-in', async () => {
+      const opened = tmp()
+      listed.add(opened)
+      await data('agent:ui-context', {
+        active: { kind: 'local', path: opened },
+        selection: [],
+        tabs: [{ kind: 'local', path: opened }]
+      })
+      expect(uiContext.get()?.tabs).toHaveLength(1)
+      await data('agent:start', 'claude')
+      chat.onEvent('claude', state('running'))
+      let signal: AbortSignal | undefined
+      service.login.mockImplementationOnce(
+        (_p: string, opts: { signal: AbortSignal }) =>
+          new Promise((resolve) => {
+            signal = opts.signal
+            opts.signal.addEventListener('abort', () => resolve('unknown'))
+          })
+      )
+      const login = invoke('agent:login', 'claude')
+      await settle()
+      expect(signal?.aborted).toBe(false)
+
+      chat.end()
+      expect(uiContext.get()).toBeUndefined()
+      expect(await data('agent:state')).toEqual({ provider: null, state: null, running: false })
+      expect(signal?.aborted).toBe(true)
+      expect(await login).toEqual({ success: true, data: { login: 'unknown', cancelled: true } })
     })
 
     // covers: Test-1582

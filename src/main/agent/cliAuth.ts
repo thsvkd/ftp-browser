@@ -103,13 +103,13 @@ export const spawnRun: Run = (file, args, opts) =>
  * 토큰·이메일·`auth.json`은 읽지도 저장하지도 않으므로 반환값은 상태 하나뿐이다.
  */
 export function createCliAuth(run: Run = spawnRun): {
-  claudeStatus(claude: string): Promise<LoginState>
+  claudeStatus(claude: string, signal?: AbortSignal): Promise<LoginState>
   claudeLogin(
     claude: string,
     onLine?: (line: string) => void,
     signal?: AbortSignal
   ): Promise<LoginState>
-  codexStatus(codex: string, codexHome: string): Promise<LoginState>
+  codexStatus(codex: string, codexHome: string, signal?: AbortSignal): Promise<LoginState>
   /** 그 CLI의 로그인을 지운다(`claude auth logout`, `codex logout`). 끝난 뒤 상태를 다시 읽는다. */
   claudeLogout(claude: string): Promise<LoginState>
   codexLogout(codex: string, codexHome: string): Promise<LoginState>
@@ -119,8 +119,8 @@ export function createCliAuth(run: Run = spawnRun): {
     opts?: { deviceAuth?: boolean; onLine?: (line: string) => void; signal?: AbortSignal }
   ): Promise<LoginState>
 } {
-  const claudeStatus = async (claude: string): Promise<LoginState> => {
-    const { stdout } = await run(claude, ['auth', 'status'])
+  const claudeStatus = async (claude: string, signal?: AbortSignal): Promise<LoginState> => {
+    const { stdout } = await run(claude, ['auth', 'status'], { signal })
     try {
       const status = JSON.parse(stdout) as { loggedIn?: unknown; authMethod?: unknown }
       if (typeof status.loggedIn !== 'boolean') return 'unknown'
@@ -132,9 +132,14 @@ export function createCliAuth(run: Run = spawnRun): {
       return 'unknown'
     }
   }
-  const codexStatus = async (codex: string, codexHome: string): Promise<LoginState> => {
+  const codexStatus = async (
+    codex: string,
+    codexHome: string,
+    signal?: AbortSignal
+  ): Promise<LoginState> => {
     const { code, stdout, stderr } = await run(codex, ['login', 'status'], {
-      env: { CODEX_HOME: codexHome }
+      env: { CODEX_HOME: codexHome },
+      signal
     })
     // 실제 CLI는 상태 문구를 stderr에 쓴다
     const text = `${stdout}\n${stderr ?? ''}`
@@ -145,7 +150,8 @@ export function createCliAuth(run: Run = spawnRun): {
     claudeStatus,
     async claudeLogin(claude, onLine, signal) {
       await run(claude, ['auth', 'login'], { timeoutMs: LOGIN_TIMEOUT_MS, onLine, signal })
-      return claudeStatus(claude)
+      // 취소한 뒤에는 상태 확인 CLI를 새로 띄우지 않는다: 그동안 로그인이 진행 중으로 남아 다시 시도할 수 없다
+      return signal?.aborted ? 'unknown' : claudeStatus(claude, signal)
     },
     codexStatus,
     async claudeLogout(claude) {
@@ -164,7 +170,7 @@ export function createCliAuth(run: Run = spawnRun): {
         onLine: opts?.onLine,
         signal: opts?.signal
       })
-      return codexStatus(codex, codexHome)
+      return opts?.signal?.aborted ? 'unknown' : codexStatus(codex, codexHome, opts?.signal)
     }
   }
 }

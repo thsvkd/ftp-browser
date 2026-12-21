@@ -265,4 +265,16 @@ describe('agentService conversation lifecycle', () => {
     service.end('claude')
     service.end('claude')
   })
+
+  // covers: Test-1608
+  it('end() disposes the runner it drops, so the adapter process and the MCP session close', () => {
+    const { service } = make()
+    const claude = service.runner('claude')
+    const codex = service.runner('codex')
+    const disposeClaude = vi.spyOn(claude, 'dispose')
+    const disposeCodex = vi.spyOn(codex, 'dispose')
+    service.end('claude')
+    expect(disposeClaude).toHaveBeenCalledTimes(1)
+    expect(disposeCodex).not.toHaveBeenCalled()
+  })
 })

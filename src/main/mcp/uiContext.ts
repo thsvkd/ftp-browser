@@ -16,11 +16,14 @@ const MAX_SELECTION = 100
 export interface UiContextStore {
   set(context: UiContext): void
   get(): UiContext | undefined
+  /** 창이 닫힐 때: 그 창의 탭과 선택을 잊는다 */
+  clear(): void
 }
 
 /**
  * 앱에 하나. 렌더러가 탭·선택이 바뀔 때 `set`하고(`agent:ui-context`), 도구가 `get`한다. `get`은 로컬 탭 폴더 가운데
- * `isListed`(main이 자신의 로컬 목록으로 연 폴더)인 것만 돌려준다: 렌더러가 임의 경로를 허용 폴더로 만들 수 없다(B19).
+ * `isListed`(main이 자신의 로컬 목록으로 연 폴더)인 것만 돌려준다: 렌더러의 버그가 임의 경로를 허용 폴더로
+ * 만들지 않게 한다(B19: 침해되지 않은 렌더러를 가정한다. 침해된 렌더러는 `local:list`도 직접 부를 수 있다).
  * 읽는 때 거르므로 탭 정보가 목록 읽기보다 먼저 와도 된다. Windows의 UNC·장치 경로는 목록에 있어도 거른다.
  */
 export function createUiContextStore(
@@ -33,6 +36,7 @@ export function createUiContextStore(
   return {
     set: (context) =>
       void (current = { ...context, selection: context.selection.slice(0, MAX_SELECTION) }),
+    clear: () => void (current = undefined),
     get: () =>
       current && (current.tabs ? { ...current, tabs: current.tabs.filter(verified) } : current)
   }

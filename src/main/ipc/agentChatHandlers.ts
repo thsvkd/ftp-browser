@@ -67,11 +67,18 @@ export function createEventFilter(): (event: RunnerEvent) => RunnerEvent | null 
   }
 }
 
-const tabSchema = z.object({
-  kind: z.enum(['local', 'remote']),
-  server: z.string().max(300).optional(),
-  path: z.string().max(4096)
-})
+/** 로컬 경로는 절대 경로여야 하고 제어 문자(NUL 포함)가 없어야 한다: `.`은 main의 작업 폴더로 풀린다 */
+const plainAbsolute = (p: string): boolean => path.isAbsolute(p) && !/\p{Cc}/u.test(p)
+
+const tabSchema = z
+  .object({
+    kind: z.enum(['local', 'remote']),
+    server: z.string().max(300).optional(),
+    path: z.string().max(4096)
+  })
+  .refine((tab) => tab.kind === 'remote' || plainAbsolute(tab.path), {
+    message: 'A local tab path must be absolute.'
+  })
 const uiContextSchema = z.object({
   active: tabSchema,
   selection: z.array(z.string().max(4096)).max(1000),
@@ -133,7 +140,7 @@ async function folderProblem(
   p: string,
   protectedPaths: string[]
 ): Promise<RejectedFolder['reason'] | null> {
-  if (!path.isAbsolute(p) || /\p{Cc}/u.test(p)) return 'NOT_ABSOLUTE'
+  if (!plainAbsolute(p)) return 'NOT_ABSOLUTE'
   const full = path.resolve(p)
   try {
     // Windows의 UNC·장치 경로는 어떤 파일 시스템 호출보다 먼저 이 검사가 거절한다
@@ -184,6 +191,8 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     login?.abort()
     endCurrent()
     gate.cancelAll()
+    // 닫힌 창의 탭이 다음 대화의 쓰기 허용 범위에 남지 않게 한다
+    deps.uiContext.clear()
   }
   const storedFolders = (): string[] => {
     try {

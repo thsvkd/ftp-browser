@@ -223,6 +223,45 @@ describe('login cancel', () => {
   })
 })
 
+describe('a cancelled sign-in', () => {
+  const calls = (run: ReturnType<typeof vi.fn>): string[][] => run.mock.calls.map((c) => c[1])
+  const statusCalls = (run: ReturnType<typeof vi.fn>): string[][] =>
+    calls(run).filter((args) => args.includes('status'))
+
+  // covers: Test-1611
+  it('does not run the status CLI after a cancel, so a retry is not held up', async () => {
+    const abort = new AbortController()
+    const again = new AbortController()
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (!args.includes('status')) {
+        abort.abort()
+        again.abort()
+      }
+      return { code: null, stdout: '', stderr: '' }
+    })
+    const auth = createCliAuth(run)
+    expect(await auth.claudeLogin('/bin/claude', undefined, abort.signal)).toBe('unknown')
+    expect(statusCalls(run)).toEqual([])
+
+    expect(await auth.codexLogin('/bin/codex', '/home', { signal: again.signal })).toBe('unknown')
+    expect(statusCalls(run)).toEqual([])
+  })
+
+  // covers: Test-1611
+  it('hands the signal to the status CLI too, so a cancel during the check stops it', async () => {
+    const abort = new AbortController()
+    const seen: Array<AbortSignal | undefined> = []
+    const run = vi.fn(async (_file: string, args: string[], opts?: { signal?: AbortSignal }) => {
+      if (args.includes('status')) seen.push(opts?.signal)
+      return { code: 1, stdout: '', stderr: 'Not logged in' }
+    })
+    const auth = createCliAuth(run)
+    await auth.claudeLogin('/bin/claude', undefined, abort.signal)
+    await auth.codexLogin('/bin/codex', '/home', { signal: abort.signal })
+    expect(seen).toEqual([abort.signal, abort.signal])
+  })
+})
+
 describe('login output lines', () => {
   // covers: Test-1553
   it('splits the CLI output into plain lines and skips empty ones', async () => {
