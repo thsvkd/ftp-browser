@@ -199,13 +199,21 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   `allow-session` approve. It rates again right before running and asks again when the risk rose;
   a session allowance covers one folder, one server, one tool. Auto mode and a turned-off delete or
   overwrite question never survive an app restart. `subscribe`, `pending()` and `grants()` feed the
-  window through the IPC below (the UI is phase 4b). Test numbers 1400–1410 and 1484–1495.
+  window through the IPC below (the UI is `components/agent/`, phase 4b). Test numbers 1400–1410 and 1484–1495.
 - Built-in agent IPC (`ipc/agentChatHandlers.ts`, spec B20, shared types `shared/types/agent.ts`):
   `agent:*` channels for sign-in, the conversation (one provider at a time; starting the other ends
   the open one), approvals, policy, session allowances, extra allowed folders (`agent.allowedFolders`,
   validated by `localGuard`) and tab locations (`agent:ui-context`; a local tab folder counts as
-  allowed only when `LocalFileSystem.wasListed`). The spec's B20 tables are the channel list. Test
-  numbers 1572–1585.
+  allowed only when `LocalFileSystem.wasListed`). The spec's B20 tables are the channel list (19
+  channels; `agent:logout` came with 4b). Test numbers 1572–1585.
+- Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
+  (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
+  state/pending cards/grants after a reload). The right rail has Info and Agent tabs
+  (`RightRail.tsx`); the Agent panel can float (`AgentFloating`, `Alt+Shift+A`). Approval cards
+  default focus to Deny; Auto and a turned-off overwrite/delete question go through a confirm
+  dialog and send `confirmed: true`. Agent text is rendered as React text nodes only (no HTML,
+  images or links). All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
+  Test numbers 1586–1604 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.
