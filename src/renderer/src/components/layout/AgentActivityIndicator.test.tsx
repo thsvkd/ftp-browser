@@ -132,18 +132,19 @@ describe('AgentActivityIndicator', () => {
     expect(shown()).toBe(false)
   })
 
-  it('stops pulsing and gives up the click while it lingers, and a new call keeps it up', () => {
+  it('stops pulsing and drops below dialogs while it lingers, and a new call keeps it up', () => {
     // covers: Test-1364
     vi.useFakeTimers()
     render(<AgentActivityIndicator />)
     emit({ active: true, tool: 'list_directory' })
     expect(glow()?.getAttribute('data-active')).toBe('true')
-    expect(pill().className).not.toContain('pointer-events-none')
+    expect(pill().className).toContain('z-[71]')
     expect(stopButton()?.getAttribute('aria-disabled')).toBe('false')
 
     // 남아 있는 동안은 멈출 것이 없다: [중지]를 끄고 클릭을 통과시킨다
     emit({ active: false, tool: 'list_directory' })
     expect(glow()?.getAttribute('data-active')).toBe('false')
+    expect(pill().className).toContain('z-40')
     expect(pill().className).toContain('pointer-events-none')
     expect(stopButton()?.getAttribute('aria-disabled')).toBe('true')
     act(() => vi.advanceTimersByTime(AGENT_ACTIVITY_LINGER_MS - 1))
@@ -151,19 +152,8 @@ describe('AgentActivityIndicator', () => {
     emit({ active: true, tool: 'download' })
     act(() => vi.advanceTimersByTime(AGENT_ACTIVITY_LINGER_MS * 2))
     expect(shown()).toBe(true)
-    expect(pill().className).not.toContain('pointer-events-none')
+    expect(pill().className).toContain('z-[71]')
     expect(stopButton()?.getAttribute('aria-disabled')).toBe('false')
-  })
-
-  it('stays below dialogs, which sit at z-50 and above, whether it is working or lingering', () => {
-    // covers: Test-1640
-    vi.useFakeTimers()
-    render(<AgentActivityIndicator />)
-    emit({ active: true, tool: 'list_directory' })
-    expect(pill().className).toContain('z-40')
-    expect(pill().className).not.toMatch(/z-\[7\d\]/)
-    emit({ active: false, tool: 'list_directory' })
-    expect(pill().className).toContain('z-40')
   })
 
   it('says the agent stopped while a transfer it could not cancel finishes', () => {

@@ -230,7 +230,7 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   turning off the overwrite/delete question start on Cancel (`ConfirmRequest.focusCancel`; plain delete
   confirmations still start on the confirm button); Back to Ask all clears every step the user turned on;
   `--dgx` is the text color on `--dg` (contrast test in `styles/contrast.test.ts`).
-  The transfer panel lives inside `main` so it never covers the rail; the activity pill stays under dialogs (`z-40`);
+  The transfer panel lives inside `main` so it never covers the rail;
   a long card keeps its buttons pinned to the bottom of the list.
   Test numbers 1586–1604, 1612–1646 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
