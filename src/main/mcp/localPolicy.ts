@@ -12,7 +12,7 @@ import { AgentError, foldName, type AgentDeps } from './agentOps'
  * `plain`: 구역만 본다(목록). `export`: 내용이 기기 밖으로 나갈 원본(비밀 이름과 링크 거절). `read`: 내용이 모델로
  * 나갈 파일과 복사 원본(`export`에 더해 허용 폴더 안에서만: 허용 폴더 밖 파일을 안으로 복사한 뒤 읽는 길을 막는다).
  * `source`: 옮기거나 지울 원본(홈과 그 위 폴더 거절, 허용 폴더
- * 안에서만). `dest`: 새로 쓸 곳(허용 폴더 안에서만, `.git` 안 거절).
+ * 안에서만). `dest`: 새로 쓸 곳(허용 폴더 안에서만, `.git`과 `foo.git` 안 거절).
  */
 export type GuardMode = 'plain' | 'export' | 'read' | 'source' | 'dest'
 
@@ -23,7 +23,7 @@ export interface LocalGuard {
   zone(real: string): Promise<boolean>
   /** 폴더를 재귀로 다룰 때 건너뛸 항목이면 그 사유. 링크, 비밀 이름(`root` 아래 모든 구성요소), 구역이다. */
   skipReason(entry: string, root?: string): Promise<string | undefined>
-  /** 이 경로에 쓰면 안 되는가: 구역이거나 `.git` 안이다(받을 파일마다 검사한다. 허용 폴더는 이미 확인된 상태다). */
+  /** 이 경로에 쓰면 안 되는가: 구역이거나 저장소 폴더(`.git`, `foo.git`) 안이다(받을 파일마다 검사한다. 허용 폴더는 이미 확인된 상태다). */
   destZone(p: string): Promise<boolean>
 }
 
@@ -84,7 +84,7 @@ const SYSTEM_ZONES = (
 
 /** 이름만으로 비밀로 보는 파일(소문자로 비교): 환경 파일, 자격 증명 설정, 셸 기록, 개인 키·인증서·금고·상태 파일 */
 const SECRET_NAME =
-  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials|htpasswd|vault-token|dockercfg|s3cfg|boto)$|^_netrc$|^(?:credentials\.(?:json|toml)|wp-config\.php|application_default_credentials\.json)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|jks|p8|gpg|keystore|tfvars|env|tfstate(?:\.backup)?)$/
+  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials|htpasswd|vault-token|dockercfg|s3cfg|boto|yarnrc\.yml|terraformrc|lfsconfig)$|^_netrc$|^\.?hgrc$|^(?:credentials\.(?:json|toml)|wp-config\.php|application_default_credentials\.json)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|jks|p8|gpg|keystore|tfvars|env|tfstate(?:\.backup)?)$/
 
 /** 이 폴더 아래는 무엇이든 비밀이다: 이름을 하나씩 나열하면 형제 파일(`.aws/config`, `.kube/cache/*`)이 틈이 된다 */
 const SECRET_DIR = /^\.(?:ssh|aws|kube|docker|azure|gnupg)$/
@@ -92,6 +92,23 @@ const SECRET_DIR = /^\.(?:ssh|aws|kube|docker|azure|gnupg)$/
 /** 저장소 폴더(`.git`, 베어 저장소 `foo.git`): 안의 이 설정 파일에는 원격 URL로 토큰이 들어간다(`.github`는 아니다) */
 const GIT_DIR = /\.git$/
 const GIT_SECRET = /^(?:config|config\.worktree|credentials)$/
+
+/** 경로에 저장소 폴더(`.git`, `foo.git`) 구성요소가 있는가: 안에 쓰면 훅과 설정으로 코드가 실행된다 */
+const inGitDir = (p: string): boolean => p.split(/[\\/]/).some((s) => GIT_DIR.test(foldName(s)))
+
+/** `HEAD`와 `objects`가 옆에 있는 `config`는 `.git` 접미사가 없는 베어 저장소의 설정이다 */
+const isBareConfig = async (p: string): Promise<boolean> =>
+  GIT_SECRET.test(foldName(path.basename(p))) &&
+  (
+    await Promise.all(
+      ['HEAD', 'objects'].map((n) =>
+        stat(path.join(path.dirname(p), n)).then(
+          () => true,
+          () => false
+        )
+      )
+    )
+  ).every(Boolean)
 
 /** 이 폴더를 이름만 바꾸면 안의 비밀이 규칙을 벗어나므로 폴더째 옮기거나 지우지 못한다 */
 const isSecretFolder = (p: string): boolean => {
@@ -296,7 +313,10 @@ export function localGuard(
         mode === 'source' && st && !st.isSymbolicLink()
           ? await realpath(full).catch(() => real)
           : real
-      if ((out || mode === 'source') && (secretIn(full) || secretIn(disk))) {
+      if (
+        (out || mode === 'source') &&
+        (secretIn(full) || secretIn(disk) || (await isBareConfig(disk)))
+      ) {
         throw forbidden('has a secret-looking name.')
       }
       if (mode === 'source' && (isSecretFolder(full) || isSecretFolder(disk))) {
@@ -307,8 +327,8 @@ export function localGuard(
         throw new AgentError('INVALID_PATH', `${p} is a symbolic link: use the real path.`)
       }
       if (mode !== 'plain' && mode !== 'export') {
-        if (mode !== 'read' && key.split(path.sep).includes('.git')) {
-          throw forbidden('is inside a .git folder.')
+        if (mode !== 'read' && inGitDir(key)) {
+          throw forbidden('is inside a git repository folder.')
         }
         // 원본은 허용 폴더 자체를 지우거나 옮기지 못하고 그 안의 것만 만진다
         const ok = (await roots(c)).some((r) => inside(key, r) && !(mode === 'source' && key === r))
@@ -329,12 +349,13 @@ export function localGuard(
       if (st?.isSymbolicLink()) return 'symlink'
       const rel = root ? path.relative(root, entry) : path.basename(entry)
       const real = await realOf(entry, false)
-      if (secretIn(rel) || secretIn(real)) return 'protected: secret-looking name'
+      if (secretIn(rel) || secretIn(real) || (await isBareConfig(real)))
+        return 'protected: secret-looking name'
       return inZone(norm(real), await context()) ? 'protected location' : undefined
     },
     async destZone(p) {
       const key = norm(path.resolve(p))
-      return inZone(key, await context()) || key.split(path.sep).includes('.git')
+      return inZone(key, await context()) || inGitDir(key)
     }
   }
 }

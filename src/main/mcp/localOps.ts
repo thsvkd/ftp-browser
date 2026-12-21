@@ -83,6 +83,32 @@ export async function createLocalDirectory(guard: LocalGuard, dir: string): Prom
   await mkdir(dir, { recursive: true })
 }
 
+/** 폴더를 옮길 때 훑을 항목 수의 상한: 넘으면 다 보지 못한 것이므로 거절한다 */
+const SCAN_MAX = 5000
+
+/**
+ * 폴더를 옮기면 위 폴더 이름에 기대던 규칙(`repo.git/worktrees/wt/config.worktree`, `gh/hosts.yml`)이 풀려 비밀이
+ * 드러난다. 안에 비밀이 있거나 다 훑지 못하면 거절한다. 링크는 따라가지 않는다.
+ */
+async function refuseIfHoldsSecret(guard: LocalGuard, from: string, root: string): Promise<void> {
+  const pending = [root]
+  let seen = 0
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    for (const d of await readdir(dir, { withFileTypes: true })) {
+      const entry = path.join(dir, d.name)
+      const reason =
+        ++seen > SCAN_MAX ? 'too many items to scan' : await guard.skipReason(entry, root)
+      if (reason && reason !== 'symlink') {
+        throw new AgentError(
+          'FORBIDDEN',
+          `${from} holds ${path.relative(root, entry) || d.name} (${reason}): it cannot be moved. Ask the user to do this in the file manager.`
+        )
+      }
+      if (d.isDirectory()) pending.push(entry)
+    }
+  }
+}
+
 /**
  * 이름 변경·이동. 대상이 있으면 TARGET_EXISTS다. shortcut: 확인과 rename 사이에 생긴 파일은 막지 못하고 다른
  * 드라이브로의 이동(EXDEV)은 지원하지 않는다. 필요해지면 복사 후 삭제로 바꾼다.
@@ -90,9 +116,11 @@ export async function createLocalDirectory(guard: LocalGuard, dir: string): Prom
 export async function renameLocal(guard: LocalGuard, from: string, to: string): Promise<void> {
   const source = (await guard.check(from, 'source')).full
   const target = (await guard.check(to, 'dest')).full
-  if ((await mustExist(source)).isSymbolicLink()) {
+  const st = await mustExist(source)
+  if (st.isSymbolicLink()) {
     throw new AgentError('INVALID_PATH', `${from} is a symbolic link: move the real file instead.`)
   }
+  if (st.isDirectory()) await refuseIfHoldsSecret(guard, from, source)
   await mustBeFree(target, 'rename')
   await rename(source, target)
 }

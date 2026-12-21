@@ -1193,6 +1193,100 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     expect((done as unknown as { totalBytes: number }).totalBytes).toBe(3)
   })
 
+  it('refuses to write into a bare repository folder like a .git folder', async () => {
+    // covers: Test-1481
+    await put(at('repo.git', 'HEAD'), 'ref')
+    await put(at('src', 'a.txt'), 'a')
+    forbidden(await call(client, 'local_create_directory', { path: at('repo.git', 'hooks') }))
+    forbidden(
+      await call(client, 'local_copy', { from: at('src', 'a.txt'), to: at('repo.git', 'config') })
+    )
+    forbidden(
+      await call(client, 'local_rename', { from: at('src', 'a.txt'), to: at('repo.git', 'config') })
+    )
+    forbidden(await call(client, 'local_delete', { paths: [at('repo.git', 'HEAD')] }))
+    h.remote.addDir('/r').addFile('/r/a.txt', 3)
+    forbidden(await call(client, 'download', { remotePaths: ['/r'], localDir: at('repo.git') }))
+    expect(h.queue.enqueueBatch).not.toHaveBeenCalled()
+    expect(await exists(at('repo.git', 'config'))).toBe(false)
+    // 접미사만 비슷한 이름에는 쓸 수 있다
+    for (const name of ['.github', 'my.github.io', 'foo.gitignore', '.gitmodules']) {
+      const made = await call(client, 'local_create_directory', { path: at(name, 'sub') })
+      expect(made.isError, name + ': ' + textOf(made)).toBeFalsy()
+    }
+  })
+
+  it('does not copy a folder into a repository folder or a bare repository config', async () => {
+    // covers: Test-1481
+    await put(at('proj', 'inner.git', 'hooks', 'pre-commit'), 'run')
+    await put(at('proj', 'inner.git', 'HEAD'), 'ref')
+    await put(at('proj', 'mirror', 'HEAD'), 'ref')
+    await fs.mkdir(at('proj', 'mirror', 'objects'))
+    await put(at('proj', 'mirror', 'config'), 'token')
+    await put(at('proj', 'ok.txt'), 'ok')
+    const done = dataOf<{ skipped: Array<{ path: string }> }>(
+      await call(client, 'local_copy', { from: at('proj'), to: at('cp') })
+    )
+    expect(await exists(at('cp', 'ok.txt'))).toBe(true)
+    expect(await exists(at('cp', 'inner.git', 'hooks', 'pre-commit'))).toBe(false)
+    expect(await exists(at('cp', 'inner.git', 'HEAD'))).toBe(false)
+    expect(await exists(at('cp', 'mirror', 'config'))).toBe(false)
+    expect(done.skipped.map((x) => path.relative(at('proj'), x.path)).sort()).toEqual([
+      'inner.git',
+      path.join('mirror', 'config')
+    ])
+  })
+
+  it('refuses to move a folder out of the rule that protects what is inside it', async () => {
+    // covers: Test-1482
+    await put(at('repo.git', 'worktrees', 'wt', 'config.worktree'), 'token')
+    forbidden(
+      await call(client, 'local_rename', { from: at('repo.git', 'worktrees', 'wt'), to: at('wt') })
+    )
+    await put(at('backup', 'gh', 'hosts.yml'), 'token')
+    forbidden(
+      await call(client, 'local_rename', { from: at('backup', 'gh'), to: at('backup', 'x') })
+    )
+    await put(at('deep', 'a', 'b', 'creds', 'x.txt'), 'x')
+    await put(at('deep', 'a', 'b', 'id_rsa'), 'key')
+    forbidden(
+      await call(client, 'local_rename', { from: at('deep', 'a'), to: at('deep', 'moved') })
+    )
+    expect(await exists(at('wt'))).toBe(false)
+    expect(await exists(at('backup', 'x'))).toBe(false)
+    expect(await exists(at('deep', 'moved'))).toBe(false)
+    // 비밀이 없는 평범한 폴더는 계속 옮긴다
+    await put(at('plain', 'a', 'b.txt'), 'b')
+    const moved = await call(client, 'local_rename', { from: at('plain'), to: at('plain2') })
+    expect(moved.isError, textOf(moved)).toBeFalsy()
+    expect(await exists(at('plain2', 'a', 'b.txt'))).toBe(true)
+  })
+
+  it('refuses to move a folder that is too big to scan for secrets', async () => {
+    // covers: Test-1482
+    const names = Array.from({ length: 5001 }, (_, i) => `f${i}.txt`)
+    await fs.mkdir(at('big'), { recursive: true })
+    await Promise.all(names.map((n) => fs.writeFile(at('big', n), '')))
+    forbidden(await call(client, 'local_rename', { from: at('big'), to: at('big2') }))
+    expect(await exists(at('big2'))).toBe(false)
+  })
+
+  it('treats a config next to HEAD and objects as a bare repository and more tool configs as secret', async () => {
+    // covers: Test-1483
+    await put(at('mirror', 'HEAD'), 'ref')
+    await fs.mkdir(at('mirror', 'objects'))
+    await put(at('mirror', 'config'), 'token')
+    forbidden(await call(client, 'local_read_text_file', { path: at('mirror', 'config') }))
+    // HEAD와 objects가 없는 `config`는 평범한 파일이다
+    await put(at('plain', 'config'), 'fine')
+    const ok = await call(client, 'local_read_text_file', { path: at('plain', 'config') })
+    expect(ok.isError, textOf(ok)).toBeFalsy()
+    for (const parts of [['.yarnrc.yml'], ['.terraformrc'], ['.lfsconfig'], ['.hg', 'hgrc']]) {
+      await put(at('tools', ...parts), 'token')
+      forbidden(await call(client, 'local_read_text_file', { path: at('tools', ...parts) }))
+    }
+  })
+
   it('retries a failed server copy even though its local path is empty', async () => {
     // covers: Test-1458
     const relay = h.queue.add({ status: 'failed', direction: 'relay', localPath: '' })
