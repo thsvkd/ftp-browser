@@ -26,6 +26,8 @@ export function createAgentService(deps: AgentServiceDeps): {
     provider: AgentProvider,
     opts?: { deviceAuth?: boolean; signal?: AbortSignal }
   ): Promise<LoginState>
+  /** 그 제공자의 대화를 끝내고 CLI의 로그인을 지운 뒤 상태를 돌려준다 */
+  logout(provider: AgentProvider): Promise<LoginState>
   /** 그 제공자의 구동기를 닫고 잊는다. 다음 `runner()`는 새 대화를 연다 */
   end(provider: AgentProvider): void
   stopApp(): void
@@ -72,6 +74,18 @@ export function createAgentService(deps: AgentServiceDeps): {
     end(provider) {
       runners.get(provider)?.dispose()
       runners.delete(provider)
+    },
+    async logout(provider) {
+      this.end(provider)
+      const cli = locate(provider)
+      if (!cli) return 'unknown'
+      try {
+        return provider === 'claude'
+          ? await auth.claudeLogout(cli)
+          : await auth.codexLogout(cli, ensureCodexHome(deps.userDataDir))
+      } catch {
+        return 'unknown'
+      }
     },
     async status(provider) {
       const cli = locate(provider)

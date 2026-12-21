@@ -25,6 +25,27 @@ function harness(replies: RunResult[]): { auth: ReturnType<typeof createCliAuth>
 }
 const json = (o: object): RunResult => ({ code: 0, stdout: JSON.stringify(o) })
 
+describe('sign-out', () => {
+  // covers: Test-1586
+  it('runs the CLI sign-out (Codex in the app-private home), then re-reads the state', async () => {
+    const { auth, calls } = harness([
+      { code: 0, stdout: '' },
+      json({ loggedIn: false }),
+      { code: 0, stdout: '' },
+      { code: 0, stdout: '', stderr: 'Not logged in' }
+    ])
+    expect(await auth.claudeLogout('/bin/claude')).toBe('logged-out')
+    expect(await auth.codexLogout('/bin/codex', '/h')).toBe('logged-out')
+    expect(calls.map((c) => [c.file, ...c.args])).toEqual([
+      ['/bin/claude', 'auth', 'logout'],
+      ['/bin/claude', 'auth', 'status'],
+      ['/bin/codex', 'logout'],
+      ['/bin/codex', 'login', 'status']
+    ])
+    expect(calls[2].env).toEqual({ CODEX_HOME: '/h' })
+  })
+})
+
 describe('Claude login state', () => {
   // covers: Test-1421
   it('reads `claude auth status` and nothing else decides', async () => {

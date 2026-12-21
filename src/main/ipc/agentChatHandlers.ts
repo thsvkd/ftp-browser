@@ -11,6 +11,7 @@ import type {
   AgentSendResult,
   AgentStartResult,
   AgentStatus,
+  LoginState,
   ApprovalRequest,
   Policy,
   Preset,
@@ -199,6 +200,11 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
       }
     }
   )
+  handle('agent:logout', async (provider: unknown): Promise<LoginState> => {
+    const p = oneOf(PROVIDERS, provider, 'provider')
+    if (active === p) endCurrent()
+    return service.logout(p)
+  })
   handle('agent:login-cancel', (): boolean => {
     login?.abort()
     return login !== null

@@ -134,6 +134,7 @@ describe('preload api', () => {
       'agent:status',
       'agent:login',
       'agent:login-cancel',
+      'agent:logout',
       'agent:start',
       'agent:send',
       'agent:cancel',

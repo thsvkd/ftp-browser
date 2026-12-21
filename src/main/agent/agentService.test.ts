@@ -26,7 +26,9 @@ function make(userDataDir = tmp()): {
     claudeStatus: vi.fn(async (): Promise<LoginState> => 'logged-in'),
     claudeLogin: vi.fn(async (): Promise<LoginState> => 'logged-in'),
     codexStatus: vi.fn(async (): Promise<LoginState> => 'logged-in'),
-    codexLogin: vi.fn(async (): Promise<LoginState> => 'logged-in')
+    codexLogin: vi.fn(async (): Promise<LoginState> => 'logged-in'),
+    claudeLogout: vi.fn(async (): Promise<LoginState> => 'logged-out'),
+    codexLogout: vi.fn(async (): Promise<LoginState> => 'logged-out')
   }
   const service = createAgentService({
     userDataDir,
@@ -46,6 +48,17 @@ describe('agentService', () => {
     const { service, calls } = make()
     service.stopApp()
     expect(calls.sort()).toEqual(['activity.stop', 'gate.cancelAll'])
+  })
+
+  // covers: Test-1586
+  it('signs out through the CLI of the provider and closes its runner first', async () => {
+    const { service, userDataDir, auth } = make()
+    const runner = service.runner('claude')
+    expect(await service.logout('claude')).toBe('logged-out')
+    expect(auth.claudeLogout).toHaveBeenCalledWith('/bin/claude')
+    expect(service.runner('claude')).not.toBe(runner)
+    expect(await service.logout('codex')).toBe('logged-out')
+    expect(auth.codexLogout).toHaveBeenCalledWith('/bin/codex', join(userDataDir, 'agent', 'codex'))
   })
 
   it('gives one runner per provider', () => {
@@ -78,7 +91,9 @@ describe('agentService', () => {
         claudeStatus: vi.fn(),
         claudeLogin: vi.fn(),
         codexStatus: vi.fn(),
-        codexLogin: vi.fn()
+        codexLogin: vi.fn(),
+        claudeLogout: vi.fn(),
+        codexLogout: vi.fn()
       },
       onEvent: () => undefined
     })
@@ -192,7 +207,9 @@ describe('agentService login output', () => {
           opts?.onLine?.('Enter code AB-12')
           return 'logged-in'
         }
-      )
+      ),
+      claudeLogout: vi.fn(async (): Promise<LoginState> => 'logged-out'),
+      codexLogout: vi.fn(async (): Promise<LoginState> => 'logged-out')
     }
     const service = createAgentService({
       userDataDir: tmp(),

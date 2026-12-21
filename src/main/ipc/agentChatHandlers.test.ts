@@ -111,6 +111,7 @@ describe('registerAgentChatHandlers', () => {
     installed: ReturnType<typeof vi.fn>
     status: ReturnType<typeof vi.fn>
     login: ReturnType<typeof vi.fn>
+    logout: ReturnType<typeof vi.fn>
     stopApp: ReturnType<typeof vi.fn>
   }
   let chat: AgentChat
@@ -164,6 +165,7 @@ describe('registerAgentChatHandlers', () => {
       installed: vi.fn(() => true),
       status: vi.fn(async () => 'logged-in'),
       login: vi.fn(async () => 'logged-in'),
+      logout: vi.fn(async () => 'logged-out'),
       stopApp: vi.fn()
     }
     register()
@@ -283,6 +285,20 @@ describe('registerAgentChatHandlers', () => {
 
       service.login.mockResolvedValue('logged-in')
       expect(await data('agent:login', 'claude')).toEqual({ login: 'logged-in', cancelled: false })
+    })
+  })
+
+  describe('sign-out', () => {
+    // covers: Test-1586
+    it('ends the open conversation of that provider, signs out through the service and validates the provider', async () => {
+      await data('agent:start', 'claude')
+      expect(await data('agent:logout', 'codex')).toBe('logged-out')
+      expect(service.end).not.toHaveBeenCalled()
+      expect(await data('agent:logout', 'claude')).toBe('logged-out')
+      expect(service.end).toHaveBeenCalledWith('claude')
+      expect(service.logout).toHaveBeenLastCalledWith('claude')
+      expect(await data('agent:state')).toMatchObject({ provider: null })
+      expect((await invoke('agent:logout', 'gemini')).success).toBe(false)
     })
   })
 

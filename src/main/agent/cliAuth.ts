@@ -110,6 +110,9 @@ export function createCliAuth(run: Run = spawnRun): {
     signal?: AbortSignal
   ): Promise<LoginState>
   codexStatus(codex: string, codexHome: string): Promise<LoginState>
+  /** 그 CLI의 로그인을 지운다(`claude auth logout`, `codex logout`). 끝난 뒤 상태를 다시 읽는다. */
+  claudeLogout(claude: string): Promise<LoginState>
+  codexLogout(codex: string, codexHome: string): Promise<LoginState>
   codexLogin(
     codex: string,
     codexHome: string,
@@ -145,6 +148,14 @@ export function createCliAuth(run: Run = spawnRun): {
       return claudeStatus(claude)
     },
     codexStatus,
+    async claudeLogout(claude) {
+      await run(claude, ['auth', 'logout'])
+      return claudeStatus(claude)
+    },
+    async codexLogout(codex, codexHome) {
+      await run(codex, ['logout'], { env: { CODEX_HOME: codexHome } })
+      return codexStatus(codex, codexHome)
+    },
     async codexLogin(codex, codexHome, opts) {
       const args = opts?.deviceAuth ? ['login', '--device-auth'] : ['login']
       await run(codex, args, {
