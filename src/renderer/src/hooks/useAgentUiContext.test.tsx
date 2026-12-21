@@ -99,6 +99,32 @@ describe('useAgentUiContext', () => {
     expect(sent()).toHaveLength(2)
   })
 
+  it('sends the tab it went back to even while the answer for the one before is still on its way', async () => {
+    // covers: Test-1643
+    const a = useTabsStore.getState().openTab({ side: 'local', path: '/a' })
+    const b = useTabsStore.getState().openTab({ side: 'local', path: '/b' }, false)
+    renderHook(() => useAgentUiContext())
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(1)
+
+    // B를 보냈지만 main의 답이 아직 오지 않았다
+    let answer!: () => void
+    invoke.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve({ success: true })))
+    )
+    useTabsStore.getState().activate(b)
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(2)
+    // 답이 오기 전에 A로 돌아와 디바운스가 끝난다: 마지막으로 성공한 값(A)과 같아도 main에는 B가 가 있다
+    useTabsStore.getState().activate(a)
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(3)
+    expect(sent().at(-1)?.[0]).toMatchObject({ active: { path: '/a' } })
+    await act(async () => answer())
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(3)
+  })
+
   it('tells main to forget the tabs when there is no active tab any more', async () => {
     // covers: Test-1633
     useTabsStore.getState().openTab({ side: 'local', path: '/start' })

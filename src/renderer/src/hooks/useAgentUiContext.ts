@@ -32,19 +32,23 @@ export function uiContextOf(tabs: Tab[], activeId: string): AgentUiContext | nul
 export function useAgentUiContext(): void {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
-    let sent = ''
+    // 마지막으로 보낸 값. 답을 기다리는 중일 수도 있다: 같은 값은 다시 보내지 않지만, 그 앞에 보낸 값의 답이
+    // 아직 오지 않았다면 되돌아온 값도 보낸다(main에는 앞의 값이 가 있다). 실패한 값은 보내지 않은 것으로 돌린다.
+    let last = ''
     const flush = (): void => {
       const { tabs, activeId } = useTabsStore.getState()
       const context = uiContextOf(tabs, activeId)
       const body = JSON.stringify(context)
-      if (body === sent) return
-      // 보낸 것으로 치는 것은 main이 받은 뒤다. 활성 탭이 없으면 null을 보내 main이 마지막 탭을 잊게 한다.
+      if (body === last) return
+      last = body
+      const fail = (): void => {
+        if (last === body) last = ''
+      }
+      // 활성 탭이 없으면 null을 보내 main이 마지막 탭을 잊게 한다.
       void window.api
         .invoke<IpcResult<void>>('agent:ui-context', context)
-        .then((r) => {
-          if (r.success) sent = body
-        })
-        .catch(() => undefined)
+        .then((r) => r.success || fail())
+        .catch(fail)
     }
     const schedule = (): void => {
       clearTimeout(timer)
