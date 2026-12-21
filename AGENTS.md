@@ -214,21 +214,25 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
   state/pending cards/grants after a reload). The right rail has Info and Agent tabs
   (`RightRail.tsx`); the Agent panel can float (`AgentFloating`, `Alt+Shift+A`). Approval cards
-  default focus to Deny; Auto and a turned-off overwrite/delete question go through a confirm
+  default focus to Deny (not while the message box, another field or a dialog has it; Esc in the
+  message box moves focus to Deny, Enter there still sends); Auto and a turned-off overwrite/delete question go through a confirm
   dialog and send `confirmed: true`. Agent text is rendered as React text nodes only (no HTML,
-  images or links). All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
+  images or links) and every chat text, code blocks included, goes through `escapeUnsafe`. All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
   Cards show what main read before asking (`ApprovalRequest.targets`, `overwrites`, `fullPaths`, from
   `mcp/cardDetails.ts` via `GateCall.inspect`: delete target kinds and bounded folder counts, overwrite
   size/mtime comparison, unescaped full paths; read-only, 5 s limit, never used for decisions). The
   renderer escapes `fullPaths` with `shared/escapeUnsafe.ts`.
-  Safety rules (Test-1620–1636): a card that just came first keeps Allow and Allow for this session
-  disabled for 400 ms (`ALLOW_DELAY_MS`; Deny works at once) and locks its buttons after answering;
+  Safety rules (Test-1620–1646): a card that just came first keeps Allow and Allow for this session
+  disabled for 400 ms (`ALLOW_DELAY_MS`; Deny works at once; the list in `ApprovalCards` arms the
+  first card's id and resets whenever the first card changes) and locks its buttons after answering;
   main puts every path in `fullPaths` (up to 2,000) and a card that could not list them all cannot be
   allowed; the renderer never trusts `canAllowSession` on a delete; the confirm dialogs for Auto and for
   turning off the overwrite/delete question start on Cancel (`ConfirmRequest.focusCancel`; plain delete
   confirmations still start on the confirm button); Back to Ask all clears every step the user turned on;
   `--dgx` is the text color on `--dg` (contrast test in `styles/contrast.test.ts`).
-  Test numbers 1586–1604, 1612–1636 and the `covers` of 1425–1430.
+  The transfer panel lives inside `main` so it never covers the rail; the activity pill stays under dialogs (`z-40`);
+  a long card keeps its buttons pinned to the bottom of the list.
+  Test numbers 1586–1604, 1612–1646 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.
