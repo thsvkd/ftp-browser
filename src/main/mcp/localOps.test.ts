@@ -141,10 +141,15 @@ describe('local_delete', () => {
     // covers: Test-1412
     await fs.writeFile(path.join(home, 'keep.txt'), 'k')
     const above = [path.dirname(home), path.dirname(path.dirname(home))]
+    // 실제 드라이브 루트와 tmp의 상위 폴더가 대상이다: 보호가 깨져도 지우지 않도록 중지된 호출로 시험한다
+    const guarded = createHarness({ audience: 'builtin', stopped: () => true })
+    const guardedClient = await connectClient(guarded.deps)
     for (const target of [path.parse(tmp).root, os.homedir(), ...above]) {
-      const result = await call(client, 'local_delete', { paths: [target] })
+      const result = await call(guardedClient, 'local_delete', { paths: [target] })
       expect(textOf(result), target).toMatch(/^INVALID_PATH/)
     }
+    await guardedClient.close()
+    guarded.db.close()
     expect(await exists(path.join(home, 'keep.txt'))).toBe(true)
   })
 
@@ -267,7 +272,7 @@ describe('local_read_text_file protection', () => {
     }
     await fs.writeFile(path.join(home, '.netrc'), 'secret')
     await fs.writeFile(path.join(home, '.claude.json'), 'secret')
-    await fs.writeFile(path.join(home, 'notes.txt'), 'fine')
+    await fs.writeFile(at('notes.txt'), 'fine')
 
     const files = [
       ...sensitive.map((parts) => path.join(home, ...parts)),
@@ -278,7 +283,7 @@ describe('local_read_text_file protection', () => {
       expect(textOf(result), file).toMatch(/^FORBIDDEN/)
     }
     expect(
-      dataOf(await call(client, 'local_read_text_file', { path: path.join(home, 'notes.txt') }))
+      dataOf(await call(client, 'local_read_text_file', { path: at('notes.txt') }))
     ).toMatchObject({ text: 'fine' })
   })
 
