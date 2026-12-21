@@ -108,7 +108,7 @@ export async function copyLocal(
   to: string,
   stopped?: () => boolean
 ): Promise<Array<{ path: string; reason: string }>> {
-  const source = (await guard.check(from, 'export')).full
+  const source = (await guard.check(from, 'read')).full
   const target = (await guard.check(to, 'dest')).full
   await mustExist(source)
   await mustBeFree(target, 'copy')

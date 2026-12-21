@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { execFileSync } from 'child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
@@ -20,6 +21,19 @@ import {
   textOf,
   type Harness
 } from './__fixtures__/agentHarness'
+
+/** 이 디스크가 두 이름을 같은 파일로 보는가(대소문자를 가리지 않는 디스크, 긴 s를 접는 디스크만 해당) */
+const probeFs = (a: string, b: string): boolean => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fs-probe-'))
+  try {
+    writeFileSync(path.join(dir, a), '')
+    return existsSync(path.join(dir, b))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+const CASE_BLIND = probeFs('a', 'A')
+const LONG_S_FOLDS = probeFs('s', '\u017F')
 
 // 가짜 홈은 tmp 안이다: 실제 홈과 실제 디스크 위치는 읽거나 지우지 않는다(실제 위치 시험은 stopped로 막는다).
 let h: Harness
@@ -306,20 +320,23 @@ describe('delete and read hardening', () => {
     }
   )
 
-  it('deletes only the outer one when two spellings reach the same folder', async () => {
-    // covers: Test-1445
-    await put(at('x', 'A', 'b'), 'b')
-    // 대소문자를 가리는 디스크에서만 의미가 있다
-    if (!(await exists(at('x', 'a')))) return
-    const result = await call(client, 'local_delete', { paths: [at('x', 'A'), at('x', 'a', 'b')] })
-    expect(dataOf(result)).toEqual({ deleted: 1 })
-    expect(await exists(at('x', 'A'))).toBe(false)
-  })
+  // 대소문자를 가리지 않는 디스크에서만 의미가 있다
+  it.skipIf(!CASE_BLIND)(
+    'deletes only the outer one when two spellings reach the same folder',
+    async () => {
+      // covers: Test-1445
+      await put(at('x', 'A', 'b'), 'b')
+      const result = await call(client, 'local_delete', {
+        paths: [at('x', 'A'), at('x', 'a', 'b')]
+      })
+      expect(dataOf(result)).toEqual({ deleted: 1 })
+      expect(await exists(at('x', 'A'))).toBe(false)
+    }
+  )
 
-  it('merges two spellings of the same folder into one delete', async () => {
+  it.skipIf(!CASE_BLIND)('merges two spellings of the same folder into one delete', async () => {
     // covers: Test-1445
     await put(at('x', 'A', 'b'), 'b')
-    if (!(await exists(at('x', 'a')))) return
     const result = await call(client, 'local_delete', { paths: [at('x', 'A'), at('x', 'a')] })
     expect(dataOf(result)).toEqual({ deleted: 1 })
     expect(await exists(at('x', 'A'))).toBe(false)
@@ -830,5 +847,181 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     forbidden(await call(client, 'local_copy', { from: at('notes.txt'), to: at('dup.txt') }))
     forbidden(await call(client, 'local_read_text_file', { path: at('notes.txt') }))
     expect(await exists(at('dup.txt'))).toBe(false)
+  })
+
+  it('rates an upload into new nested folders without listing folders that do not exist yet', async () => {
+    // covers: Test-1466
+    await put(at('proj', 'a.txt'), 'a')
+    await put(at('proj', 'src', 'b.txt'), 'b')
+    h.remote.addDir('/d')
+    expect(
+      await classifyToolCall('upload', { localPaths: [at('proj')], remoteDir: '/d' }, h.deps)
+    ).toBe('upload')
+  })
+
+  it('does not take a folder for missing when only its second listing is refused and the parent shows it', async () => {
+    // covers: Test-1466
+    await put(at('proj', 'a.txt'), 'a')
+    h.remote.addDir('/d').addDir('/d/proj')
+    const list = h.remote.list.getMockImplementation()!
+    // 계획이 `/d/proj`를 한 번 읽고, 충돌 확인이 두 번째로 읽을 때만 550(권한 거부)이다
+    let reads = 0
+    h.remote.list.mockImplementation(async (dir: string) => {
+      if (dir === '/d/proj' && ++reads > 1) {
+        throw Object.assign(new Error('550 denied'), { code: 550 })
+      }
+      return list(dir)
+    })
+    await expect(
+      classifyToolCall('upload', { localPaths: [at('proj')], remoteDir: '/d' }, h.deps)
+    ).rejects.toThrow('550 denied')
+    expect(reads).toBe(2)
+  })
+
+  it('finds a folder that differs from the refused one only in letter case in the parent listing', async () => {
+    // covers: Test-1466
+    await put(at('proj', 'a.txt'), 'a')
+    h.remote.addDir('/d').addDir('/d/Proj')
+    const list = h.remote.list.getMockImplementation()!
+    // 대소문자를 가리지 않는 서버: `/d/proj`는 있는 폴더인데 목록만 거부한다
+    h.remote.list.mockImplementation(async (dir: string) => {
+      if (dir === '/d/proj') throw Object.assign(new Error('550 denied'), { code: 550 })
+      return list(dir)
+    })
+    await expect(
+      classifyToolCall('upload', { localPaths: [at('proj')], remoteDir: '/d' }, h.deps)
+    ).rejects.toThrow('550')
+  })
+
+  it('refuses to copy a file or folder that lies outside the folders it may read', async () => {
+    // covers: Test-1467
+    const outside = path.join(tmp, 'outside')
+    await put(path.join(outside, 'app', 'credentials.json'), '{"token":"X"}')
+    await put(at('ok.txt'), 'ok')
+    for (const from of [path.join(outside, 'app', 'credentials.json'), path.join(outside, 'app')]) {
+      const text = forbidden(await call(client, 'local_copy', { from, to: at('copy') }))
+      expect(text).toMatch(/outside the folders/)
+      await expect(
+        classifyToolCall('local_copy', { from, to: at('copy') }, h.deps)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    }
+    expect(await exists(at('copy'))).toBe(false)
+    const fine = await call(client, 'local_copy', { from: at('ok.txt'), to: at('ok2.txt') })
+    expect(fine.isError, textOf(fine)).toBeFalsy()
+  })
+
+  it('refuses a read from outside the allowed folders at the rating step', async () => {
+    // covers: Test-1467
+    const outside = path.join(tmp, 'outside')
+    await put(path.join(outside, 'a.txt'), 'a')
+    await expect(
+      classifyToolCall('local_read_text_file', { path: path.join(outside, 'a.txt') }, h.deps)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' })
+  })
+
+  it('treats the long s and the Kelvin sign like the letters they fold to in secret names', async () => {
+    // covers: Test-1468
+    for (const name of ['terraform.tf\u017Ftate', '.zsh_hi\u017Ftory', 'CERT.\u212Aey']) {
+      forbidden(await call(client, 'local_rename', { from: at(name), to: at('x') }))
+      forbidden(await call(client, 'local_delete', { paths: [at(name)] }))
+      forbidden(await call(client, 'local_copy', { from: at(name), to: at('x') }))
+    }
+  })
+
+  it.skipIf(!LONG_S_FOLDS)(
+    'refuses the on-disk spelling of a secret name reached through another spelling',
+    async () => {
+      // covers: Test-1468
+      await put(at('terraform.tfstate'), 'STATE')
+      forbidden(
+        await call(client, 'local_rename', { from: at('terraform.tf\u017Ftate'), to: at('x.txt') })
+      )
+      expect(await exists(at('x.txt'))).toBe(false)
+    }
+  )
+
+  it('reaches a secret-named folder through a link and still refuses what lies inside', async () => {
+    // covers: Test-1468
+    await put(at('.env-backup', 'token.txt'), 'secret')
+    await fs.symlink(at('.env-backup'), at('plain'))
+    forbidden(await call(client, 'local_read_text_file', { path: at('plain', 'token.txt') }))
+  })
+
+  it('leaves out the credential files of a .git or .docker folder that was named as the upload root', async () => {
+    // covers: Test-1469
+    h.remote.addDir('/dest')
+    await put(at('proj', '.git', 'config'), 'url = https://user:token@host/x.git')
+    await put(at('proj', '.git', 'HEAD'), 'ref: refs/heads/main')
+    await put(at('proj', '.docker', 'config.json'), '{"auths":{}}')
+    await put(at('proj', '.docker', 'note.txt'), 'n')
+    for (const [root, secret, kept] of [
+      [at('proj', '.git'), 'config', 'HEAD'],
+      [at('proj', '.docker'), 'config.json', 'note.txt']
+    ]) {
+      h.queue.enqueueBatch.mockClear()
+      const result = dataOf<{ files: number; skipped: Array<{ path: string }> }>(
+        await call(client, 'upload', { localPaths: [root], remoteDir: '/dest' })
+      )
+      const queued = h.queue.enqueueBatch.mock.calls
+        .flatMap(([, items]) => items)
+        .map((i: { localPath: string }) => path.basename(i.localPath))
+      expect(queued, root).toEqual([kept])
+      expect(
+        result.skipped.map((s) => path.basename(s.path)),
+        root
+      ).toContain(secret)
+    }
+  })
+
+  it('treats more credential files as secret by name', async () => {
+    // covers: Test-1461
+    for (const parts of [
+      ['.git-credentials'],
+      ['prod.tfvars'],
+      ['prod.env'],
+      ['.aws', 'credentials'],
+      ['.kube', 'config'],
+      ['.ssh', 'config']
+    ]) {
+      await put(at(...parts), 'secret')
+      forbidden(await call(client, 'local_read_text_file', { path: at(...parts) }))
+    }
+  })
+
+  it('lists the real temp folder of macOS as a protected zone, not as a missing folder', async () => {
+    // covers: Test-1461
+    if (process.platform !== 'darwin') return
+    expect(textOf(await call(client, 'local_list_directory', { path: '/private/tmp' }))).toMatch(
+      /^FORBIDDEN/
+    )
+  })
+
+  it('does not fail a whole download because one remote folder name is too long for this computer', async () => {
+    // covers: Test-1470
+    const long = 'a'.repeat(300)
+    h.remote
+      .addDir('/r')
+      .addDir(`/r/${long}`)
+      .addFile(`/r/${long}/f.txt`, 3)
+      .addFile('/r/ok.txt', 3)
+    const result = await call(client, 'download', { remotePaths: ['/r'], localDir: at('out') })
+    expect(result.isError, textOf(result)).toBeFalsy()
+    const queued = h.queue.enqueueBatch.mock.calls
+      .flatMap(([, items]) => items)
+      .map((i: { localPath: string }) => path.basename(i.localPath))
+    expect(queued).toEqual(['ok.txt'])
+    const done = dataOf<{ skipped: Array<{ path: string; reason: string }> }>(result)
+    expect(done.skipped).toEqual([
+      expect.objectContaining({ reason: expect.stringMatching(/too long/) })
+    ])
+  })
+
+  it('retries a failed server copy even though its local path is empty', async () => {
+    // covers: Test-1458
+    const relay = h.queue.add({ status: 'failed', direction: 'relay', localPath: '' })
+    const result = dataOf<{ retried: string[] }>(
+      await call(client, 'retry_jobs', { ids: [relay.id] })
+    )
+    expect(result.retried).toEqual([relay.id])
   })
 })

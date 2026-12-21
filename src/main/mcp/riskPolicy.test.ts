@@ -121,6 +121,30 @@ describe('classifyCall', () => {
     expect(await copy(true)).toBe('overwrite')
   })
 
+  it('rates a server copy of a folder into new nested folders without listing the ones that do not exist yet', async () => {
+    // covers: Test-1466
+    const other = connKey('b.local', 21, 'me')
+    h.connections
+      .add(other)
+      .addDir('/src')
+      .addDir('/src/tree')
+      .addDir('/src/tree/sub')
+      .addFile('/src/tree/sub/f')
+    h.remote.addDir('/dst')
+    expect(
+      await classifyToolCall(
+        'copy_between_servers',
+        {
+          remotePaths: ['/src/tree'],
+          sourceServer: other,
+          destDir: '/dst',
+          server: h.remote.getConnKey()
+        },
+        h.deps
+      )
+    ).toBe('upload')
+  })
+
   it('classifies without moving the last-used connection, and only from validated input', async () => {
     // covers: Test-1399
     const second = connKey('b.local', 21, 'me')

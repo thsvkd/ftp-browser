@@ -1,5 +1,5 @@
 import { mkdirSync } from 'fs'
-import { posix } from 'path'
+import { posix, relative as relativePath, sep } from 'path'
 import type Database from 'better-sqlite3'
 import { connKey, type ConnKey } from '@shared/connKey'
 import type { AgentSessionEvent } from '@shared/types/mcp'
@@ -240,16 +240,19 @@ export async function createDirectory(
 }
 
 /**
+ * 서버가 같은 이름으로 볼 수 있는 철자끼리 맞춘다: 대소문자, 유니코드 정규형(macOS의 NFD), 긴 s(`ſ`)·켈빈 기호처럼
+ * 소문자가 다른 글자와 같아지는 철자를 가리지 않는다. 로컬 경로 정책의 비교도 이 함수를 쓴다.
+ */
+export const foldName = (name: string): string => name.normalize('NFC').toUpperCase().toLowerCase()
+
+/**
  * 같은 폴더에 `path`와 이름이 같은 항목이 있는가(위험도 분류용). 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은
  * 서버는 이름의 대소문자를 가리지 않아 RNTO·STOR이 다른 철자의 파일을 덮어쓴다. 더 높게 분류할 뿐 실행을 막지 않는다.
  */
-/** 서버가 같은 이름으로 볼 수 있는 철자끼리 맞춘다: 대소문자와 유니코드 정규형(macOS의 NFD)을 가리지 않는다 */
-const fold = (name: string): string => name.normalize('NFC').toLowerCase()
-
 async function nameTaken(lister: Pick<PlanDeps, 'list'>, path: string): Promise<boolean> {
-  const name = fold(posix.basename(path))
+  const name = foldName(posix.basename(path))
   const { entries } = await lister.list(posix.dirname(path))
-  return entries.some((e) => fold(e.name) === name)
+  return entries.some((e) => foldName(e.name) === name)
 }
 
 /** 많은 서버가 RNTO로 대상을 덮어쓴다. RNFR을 보내기 전에 대상이 없는지 확인한다(K4). */
@@ -354,6 +357,16 @@ export async function download(
   const session = targetSession(deps, server)
   const planned = await planDownload(planDeps(deps, session), remotePaths, localDir)
   const plan: TransferPlan = { ...resolvePlan(planned, () => 'skip'), dirs: planned.dirs }
+  // 이 컴퓨터가 쓸 수 없는 긴 이름(구성요소가 255바이트를 넘는 것)은 그 항목만 건너뛴다. 폴더 하나가 호출 전체를 막지 않는다.
+  const tooLong = (p: string): boolean =>
+    relativePath(localDir, p)
+      .split(sep)
+      .some((part) => Buffer.byteLength(part) > 255)
+  for (const item of plan.items.filter((i) => tooLong(i.localPath))) {
+    plan.skipped.push({ path: item.remotePath, reason: 'name too long for this computer' })
+  }
+  plan.items = plan.items.filter((i) => !tooLong(i.localPath))
+  plan.dirs = plan.dirs.filter((d) => !tooLong(d))
   if (checkDestination) {
     for (const p of [...plan.items.map((item) => item.localPath), ...plan.dirs]) {
       await checkDestination(p)
@@ -430,7 +443,8 @@ function relayEnds(
 
 /**
  * 목록 오류가 "그 폴더가 없다"는 뜻인가. 550이면서 부모 목록에도 그 이름이 없을 때만 그렇다(550은 권한 거부에도 쓰이고,
- * 서버는 없는 폴더에 `FTP_NOT_FOUND`를 따로 주지 않는다). 부모를 읽지 못하면 알 수 없으므로 없다고 보지 않는다.
+ * 서버는 없는 폴더에 `FTP_NOT_FOUND`를 따로 주지 않는다). 부모도 550이면 부모가 없는지를 같은 식으로 따진다: 새 폴더가
+ * 여러 단계 겹쳐 있어도 가장 위의 없는 폴더에서 끝난다. 부모를 읽지 못하면 알 수 없으므로 없다고 보지 않는다.
  */
 async function isMissingFolder(
   lister: Pick<PlanDeps, 'list'>,
@@ -438,8 +452,13 @@ async function isMissingFolder(
   err: unknown
 ): Promise<boolean> {
   if ((err as { code?: unknown }).code !== 550 || dir === '/') return false
-  const parent = await lister.list(posix.dirname(dir)).catch(() => undefined)
-  return parent !== undefined && !parent.entries.some((e) => e.name === posix.basename(dir))
+  const up = posix.dirname(dir)
+  try {
+    const name = foldName(posix.basename(dir))
+    return !(await lister.list(up)).entries.some((e) => foldName(e.name) === name)
+  } catch (parentErr) {
+    return isMissingFolder(lister, up, parentErr)
+  }
 }
 
 /**
@@ -454,7 +473,7 @@ async function collidesIgnoringCase(
   const byDir = new Map<string, string[]>()
   for (const { remotePath } of items) {
     const dir = posix.dirname(remotePath)
-    byDir.set(dir, [...(byDir.get(dir) ?? []), fold(posix.basename(remotePath))])
+    byDir.set(dir, [...(byDir.get(dir) ?? []), foldName(posix.basename(remotePath))])
   }
   for (const [dir, names] of byDir) {
     // 아직 없는 폴더만 빈 것으로 본다. 목록을 읽지 못한 것은 비어 있다는 뜻이 아니므로 오류를 그대로 던진다.
@@ -462,7 +481,7 @@ async function collidesIgnoringCase(
       if (await isMissingFolder(lister, dir, err)) return { entries: [] }
       throw err
     })
-    const have = new Set(entries.map((e) => fold(e.name)))
+    const have = new Set(entries.map((e) => foldName(e.name)))
     if (names.some((name) => have.has(name))) return true
   }
   return false

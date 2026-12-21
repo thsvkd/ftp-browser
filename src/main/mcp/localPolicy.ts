@@ -1,7 +1,7 @@
 import { lstat, readdir, realpath, stat } from 'fs/promises'
 import { homedir, tmpdir } from 'os'
 import path from 'path'
-import { AgentError, type AgentDeps } from './agentOps'
+import { AgentError, foldName, type AgentDeps } from './agentOps'
 
 /**
  * 내장 에이전트가 로컬 경로를 만지는 모든 도구의 기본 거부 정책(builtin-agent B12). 목록에 없는 위치를 허용하는
@@ -10,7 +10,8 @@ import { AgentError, type AgentDeps } from './agentOps'
 
 /**
  * `plain`: 구역만 본다(목록). `export`: 내용이 기기 밖으로 나갈 원본(비밀 이름과 링크 거절). `read`: 내용이 모델로
- * 나갈 파일(`export`에 더해 허용 폴더 안에서만). `source`: 옮기거나 지울 원본(홈과 그 위 폴더 거절, 허용 폴더
+ * 나갈 파일과 복사 원본(`export`에 더해 허용 폴더 안에서만: 허용 폴더 밖 파일을 안으로 복사한 뒤 읽는 길을 막는다).
+ * `source`: 옮기거나 지울 원본(홈과 그 위 폴더 거절, 허용 폴더
  * 안에서만). `dest`: 새로 쓸 곳(허용 폴더 안에서만, `.git` 안 거절).
  */
 export type GuardMode = 'plain' | 'export' | 'read' | 'source' | 'dest'
@@ -28,11 +29,8 @@ export interface LocalGuard {
 
 const FOLD = process.platform === 'darwin' || process.platform === 'win32'
 
-/** 비교용 표기: NFC로 맞추고, 대소문자를 가리지 않는 디스크(macOS·Windows 기본)면 소문자로 바꾼다 */
-const norm = (p: string): string => {
-  const nfc = p.normalize('NFC')
-  return FOLD ? nfc.toLowerCase() : nfc
-}
+/** 비교용 표기: NFC로 맞추고, 대소문자를 가리지 않는 디스크(macOS·Windows 기본)면 `foldName`으로 접는다 */
+const norm = (p: string): string => (FOLD ? foldName(p) : p.normalize('NFC'))
 
 /** `child`가 `root`이거나 그 안인가. 둘 다 `norm`을 거친 값이다. */
 const inside = (child: string, root: string): boolean =>
@@ -71,6 +69,10 @@ const SYSTEM_ZONES = (
         '/usr',
         '/bin',
         '/sbin',
+        '/sys',
+        '/boot',
+        '/lib',
+        '/lib64',
         '/var',
         '/private/var',
         // macOS의 /tmp는 /private/tmp로 풀린다: 다른 프로그램이 두는 파일이 있다
@@ -82,23 +84,30 @@ const SYSTEM_ZONES = (
 
 /** 이름만으로 비밀로 보는 파일(소문자로 비교): 환경 파일, 자격 증명 설정, 셸 기록, 개인 키·인증서·금고·상태 파일 */
 const SECRET_NAME =
-  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|tfstate)$/
+  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|tfstate|tfvars|env)$/
+
+/** 폴더 안의 이 이름은 비밀이다(`.git/config`에는 URL로 토큰이 들어간다) */
+const SECRET_IN_FOLDER: Array<[string, string]> = [
+  ['.git', 'config'],
+  ['.docker', 'config.json'],
+  ['.aws', 'credentials'],
+  ['.kube', 'config'],
+  ['.ssh', 'config']
+]
 
 /** Time Machine 백업 폴더: 다른 사용자의 파일이 그대로 들어 있다 */
 const BACKUP = /(?:^|[\\/])(?:backups\.backupdb|\.timemachine|\.mobilebackups)(?:[\\/]|$)/
 
 /**
- * 경로의 구성요소 중 비밀로 보는 것이 있는가. 켈빈 기호(U+212A)처럼 소문자로 바꾸면 ASCII가 되는 철자까지 잡도록
- * NFC와 소문자로 맞춰 본다. 폴더 이름이 비밀이면 그 아래 이름이 평범해도 비밀이다. `.git/config`(URL에 토큰이 들어
- * 간다)와 `.docker/config.json`도 비밀이다.
+ * 경로의 구성요소 중 비밀로 보는 것이 있는가. 켈빈 기호(U+212A)와 긴 s(`ſ`)처럼 접으면 ASCII가 되는 철자까지 잡도록
+ * `foldName`으로 맞춰 본다. 폴더 이름이 비밀이면 그 아래 이름이 평범해도 비밀이다.
  */
 const secretIn = (p: string): boolean => {
-  const parts = p.normalize('NFC').toLowerCase().split(/[\\/]/).filter(Boolean)
+  const parts = foldName(p).split(/[\\/]/).filter(Boolean)
   return parts.some(
     (s, i) =>
       SECRET_NAME.test(s) ||
-      (s === '.git' && parts[i + 1] === 'config') ||
-      (s === '.docker' && parts[i + 1] === 'config.json')
+      SECRET_IN_FOLDER.some(([dir, file]) => s === dir && parts[i + 1] === file)
   )
 }
 
@@ -269,8 +278,13 @@ export function localGuard(
       if (mode === 'source' && st?.isSymbolicLink() && inZone(norm(await realOf(p, true)), c)) {
         throw forbidden('is a link into a protected location.')
       }
-      // 적은 경로와 디스크에 저장된 실제 경로 모두에서 모든 구성요소를 본다
-      if ((out || mode === 'source') && (secretIn(full) || secretIn(real))) {
+      // 적은 경로와 디스크에 저장된 실제 경로 모두에서 모든 구성요소를 본다. 링크가 아닌 원본은 마지막 이름의 디스크
+      // 철자도 본다(`source`의 `real`은 마지막 구성요소를 적은 그대로 둔다)
+      const disk =
+        mode === 'source' && st && !st.isSymbolicLink()
+          ? await realpath(full).catch(() => real)
+          : real
+      if ((out || mode === 'source') && (secretIn(full) || secretIn(disk))) {
         throw forbidden('has a secret-looking name.')
       }
       // 링크 원본은 거절한다: 정책이 본 위치와 계획이 따라가는 위치가 달라진다
@@ -300,7 +314,7 @@ export function localGuard(
       if (st?.isSymbolicLink()) return 'symlink'
       const rel = root ? path.relative(root, entry) : path.basename(entry)
       const real = await realOf(entry, false)
-      if (secretIn(rel) || secretIn(path.basename(real))) return 'protected: secret-looking name'
+      if (secretIn(rel) || secretIn(real)) return 'protected: secret-looking name'
       return inZone(norm(real), await context()) ? 'protected location' : undefined
     },
     async destZone(p) {
@@ -339,7 +353,7 @@ const LOCAL_ARGS: Record<string, Array<[string, GuardMode]>> = {
     ['to', 'dest']
   ],
   local_copy: [
-    ['from', 'export'],
+    ['from', 'read'],
     ['to', 'dest']
   ],
   local_delete: [['paths', 'source']],
