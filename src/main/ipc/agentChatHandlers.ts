@@ -125,7 +125,10 @@ export function endChatWhenWindowCloses(
 const fail = (err: unknown): IpcResult<never> =>
   err instanceof AgentError ? { success: false, error: err.message } : ipcError(err)
 
-/** 사용자가 설정에 적은 폴더를 허용해도 되는지(B19). 구역·홈과 그 위·링크 너머의 구역은 `localGuard`가 거절한다. */
+/**
+ * 사용자가 설정에 적은 폴더를 허용해도 되는지(B19). 탭에서 연 폴더와 같은 규칙이다: 홈 아래이거나 외장 볼륨이어야
+ * 하고(`/Applications`, `/opt`, `/Users/Shared`, `/Volumes` 자체는 아니다), 구역·홈과 그 위·링크 너머의 구역은 거절한다.
+ */
 async function folderProblem(
   p: string,
   protectedPaths: string[]
@@ -134,7 +137,7 @@ async function folderProblem(
   const full = path.resolve(p)
   try {
     // Windows의 UNC·장치 경로는 어떤 파일 시스템 호출보다 먼저 이 검사가 거절한다
-    await localGuard(protectedPaths, () => [full]).check(full, 'dest')
+    await localGuard(protectedPaths, undefined, () => [full]).check(full, 'dest')
   } catch {
     return 'FORBIDDEN'
   }
@@ -195,6 +198,9 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     folders: storedFolders(),
     ...(rejected && rejected.length > 0 ? { rejected } : {})
   })
+
+  // 저장은 한 번에 하나씩: 먼저 시작한 저장이 늦게 끝나 나중 저장(폴더를 뺀 것)을 되돌리지 않게 한다
+  let saving: Promise<unknown> = Promise.resolve()
 
   const unsubscribe = gate.subscribe((event) => deps.broadcast('agent:approval', event))
 
@@ -277,7 +283,7 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
   })
 
   handle('agent:allowed-folders', (): AllowedFolders => folderState())
-  handle('agent:set-allowed-folders', async (paths: unknown): Promise<AllowedFolders> => {
+  handle('agent:set-allowed-folders', (paths: unknown): Promise<AllowedFolders> => {
     if (
       !Array.isArray(paths) ||
       paths.length > MAX_FOLDERS ||
@@ -285,18 +291,23 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     ) {
       throw new Error(`Send up to ${MAX_FOLDERS} folder paths.`)
     }
-    const known = new Set(storedFolders())
-    const kept: string[] = []
-    const rejected: RejectedFolder[] = []
-    for (const p of paths as string[]) {
-      // 이미 저장된 폴더는 다시 따지지 않는다(연결이 끊긴 외장 드라이브의 항목을 지우지 않는다). 쓸 때마다 가드가 본다.
-      const reason = known.has(p) ? null : await folderProblem(p, deps.protectedPaths)
-      const folder = known.has(p) ? p : path.resolve(p)
-      if (reason) rejected.push({ path: p, reason })
-      else if (!kept.includes(folder)) kept.push(folder)
+    const save = async (): Promise<AllowedFolders> => {
+      const known = new Set(storedFolders())
+      const kept: string[] = []
+      const rejected: RejectedFolder[] = []
+      for (const p of paths as string[]) {
+        // 이미 저장된 폴더는 다시 따지지 않는다(연결이 끊긴 외장 드라이브의 항목을 지우지 않는다). 쓸 때마다 가드가 본다.
+        const reason = known.has(p) ? null : await folderProblem(p, deps.protectedPaths)
+        const folder = known.has(p) ? p : path.resolve(p)
+        if (reason) rejected.push({ path: p, reason })
+        else if (!kept.includes(folder)) kept.push(folder)
+      }
+      settings.set(ALLOWED_FOLDERS_KEY, JSON.stringify(kept))
+      return folderState(rejected)
     }
-    settings.set(ALLOWED_FOLDERS_KEY, JSON.stringify(kept))
-    return folderState(rejected)
+    const run = saving.then(save)
+    saving = run.catch(() => undefined)
+    return run
   })
 
   handle('agent:ui-context', (context: unknown): void => {

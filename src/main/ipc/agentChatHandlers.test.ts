@@ -419,9 +419,32 @@ describe('registerAgentChatHandlers', () => {
   })
 
   describe('allowed folders', () => {
+    // 허용 폴더는 탭 폴더와 같은 규칙(홈 아래나 외장 볼륨)을 따르므로 홈을 임시 폴더 안의 가짜 홈으로 바꾼다
+    let sandbox: string
+    let fakeHome: string
+    let saved: Record<string, string | undefined>
+    beforeEach(() => {
+      sandbox = tmp()
+      fakeHome = path.join(sandbox, 'home')
+      mkdirSync(fakeHome)
+      saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+      process.env.HOME = process.env.USERPROFILE = fakeHome
+    })
+    afterEach(() => {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    })
+    const inHome = (name: string): string => {
+      const dir = path.join(fakeHome, name)
+      mkdirSync(dir, { recursive: true })
+      return dir
+    }
+
     // covers: Test-1578
     it('saves a real folder, and rejects the home folder, its parents, protected zones, files and bad paths', async () => {
-      const good = tmp()
+      const good = inHome('good')
       const file = path.join(good, 'a.txt')
       writeFileSync(file, 'x')
       const missing = path.join(good, 'missing')
@@ -468,16 +491,16 @@ describe('registerAgentChatHandlers', () => {
         ).success
       ).toBe(false)
 
-      const good = tmp()
+      const good = inHome('good')
       await data('agent:set-allowed-folders', [good])
       expect(chat.allowedRoots()).toEqual([...defaults, good])
     })
 
     // covers: Test-1578
     it('keeps a saved folder that is gone for now, such as an unplugged drive, and ignores a corrupt setting', async () => {
-      const keep = path.join(tmp(), 'usb')
+      const keep = path.join(sandbox, 'usb')
       settings.set(ALLOWED_FOLDERS_KEY, JSON.stringify([keep]))
-      const next = tmp()
+      const next = inHome('next')
       const result = await data<AllowedFolders>('agent:set-allowed-folders', [keep, next])
       expect(result.folders).toEqual([keep, next])
       expect(result.rejected).toBeUndefined()
@@ -486,6 +509,36 @@ describe('registerAgentChatHandlers', () => {
       expect((await data<AllowedFolders>('agent:allowed-folders')).folders).toEqual([])
       settings.set(ALLOWED_FOLDERS_KEY, JSON.stringify({ a: 1 }))
       expect(chat.allowedRoots()).toEqual(defaults)
+    })
+
+    // covers: Test-1606
+    it.skipIf(process.platform === 'win32')(
+      'holds a folder to the same rule as a tab folder: under the home folder or on an external volume',
+      async () => {
+        const outside = path.join(sandbox, 'outside')
+        mkdirSync(outside)
+        const system = ['/Applications', '/opt', '/Users/Shared', '/Volumes']
+        const ok = inHome('ok')
+        const result = await data<AllowedFolders>('agent:set-allowed-folders', [
+          outside,
+          ...system,
+          ok
+        ])
+        expect(result.folders).toEqual([ok])
+        expect(result.rejected).toEqual(
+          [outside, ...system].map((p) => ({ path: p, reason: 'FORBIDDEN' }))
+        )
+      }
+    )
+
+    // covers: Test-1607
+    it('applies saves one after another, so a slow save cannot bring back a folder a later save removed', async () => {
+      const keep = inHome('keep')
+      const first = invoke('agent:set-allowed-folders', [keep])
+      const second = invoke('agent:set-allowed-folders', [])
+      await Promise.all([first, second])
+      expect(JSON.parse(settings.data.get(ALLOWED_FOLDERS_KEY)!)).toEqual([])
+      expect((await data<AllowedFolders>('agent:allowed-folders')).folders).toEqual([])
     })
   })
 
