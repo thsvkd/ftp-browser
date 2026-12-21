@@ -30,8 +30,9 @@ export const CARD_EXPIRES_MS = 30 * 60_000
 /** 카드에 싣는 경로의 수와 길이 */
 const MAX_PATHS = 50
 const MAX_PATH_LENGTH = 200
-/** 전체 경로 보기에 싣는 경로의 길이 */
+/** 전체 경로 보기에 싣는 경로의 길이와 수. 수를 넘는 요청은 카드가 허용을 막는다. */
 const MAX_FULL_PATH = 4096
+const MAX_FULL_LISTED = 2000
 /** 카드에 더할 대상의 상태를 읽는 데 주는 시간: 느린 서버가 카드를 막지 않게 한다 */
 const INSPECT_MS = 5_000
 /** 한 번 더 확인해야 켜는 설정: 자동 프리셋, 덮어쓰기·삭제의 확인 끄기(B10) */
@@ -370,7 +371,7 @@ export function createApprovalGate(
         : undefined
     const listed = all.slice(0, MAX_PATHS)
     const paths = listed.map(show)
-    const raw = listed.map(clip)
+    const raw = all.slice(0, MAX_FULL_LISTED).map(clip)
     return {
       id: randomUUID(),
       tool: call.tool,
@@ -379,8 +380,8 @@ export function createApprovalGate(
       ...(server !== undefined ? { server } : {}),
       ...(typeof input.sourceServer === 'string' ? { sourceServer: input.sourceServer } : {}),
       paths,
-      // 줄이거나 이스케이프한 경로가 있을 때만 줄이기 전의 경로를 함께 보낸다
-      ...(paths.some((p, i) => p !== raw[i]) ? { fullPaths: raw } : {}),
+      // 줄이거나 이스케이프한 경로가 있거나 카드에 다 싣지 못했을 때만 모든 경로를 줄이기 전의 모양으로 함께 보낸다
+      ...(paths.some((p, i) => p !== raw[i]) || all.length > MAX_PATHS ? { fullPaths: raw } : {}),
       ...(details?.targets ? { targets: details.targets.slice(0, MAX_PATHS) } : {}),
       ...(details?.overwrites ? { overwrites: details.overwrites } : {}),
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),

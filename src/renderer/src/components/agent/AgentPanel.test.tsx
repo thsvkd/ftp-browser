@@ -245,6 +245,44 @@ describe('session allowances', () => {
   })
 })
 
+describe('session allowance chips', () => {
+  it('spells out tricky characters in the folder and shows where the source is read from', () => {
+    // covers: Test-1625
+    open({
+      grants: [
+        {
+          id: 'c',
+          tool: 'copy_between_servers',
+          risk: 'overwrite',
+          server: 'a@x:21',
+          dir: '/in\u202Efdp',
+          source: 'b@y:21',
+          srcDir: '/out'
+        },
+        {
+          id: 'u',
+          tool: 'upload',
+          risk: 'upload',
+          server: 'a@x:21',
+          dir: '/photos',
+          srcDir: '/Users/me/Pictures'
+        }
+      ]
+    })
+    draw()
+    const chips = screen.getByRole('list', { name: en['agent.grants'] })
+    const copy = within(chips).getByText(/in\\u\{202E\}fdp/)
+    expect(copy.textContent).toBe(
+      `${en['agent.action.copy_between_servers']} · a@x:21:/in\\u{202E}fdp · from b@y:21:/out`
+    )
+    expect(copy.getAttribute('title')).toBe(copy.textContent)
+    expect(chips.textContent).not.toContain('\u202E')
+    expect(within(chips).getByText(/from \/Users\/me\/Pictures/).textContent).toBe(
+      `${en['agent.action.upload']} · a@x:21:/photos · from /Users/me/Pictures`
+    )
+  })
+})
+
 describe('setup and sign-in', () => {
   it('shows the install instructions and no sign-in button when the CLI is missing', async () => {
     // covers: Test-1590

@@ -375,6 +375,8 @@ export const de = {
   'agent.approval.from': 'von {{server}}',
   'agent.approval.paths': 'Pfade',
   'agent.approval.omitted': 'Weitere Pfade, die nicht angezeigt werden: {{total}}',
+  'agent.approval.tooMany':
+    'Es sind zu viele Pfade, um sie alle aufzulisten, daher lässt sich das nicht erlauben. Fordern Sie eine kleinere Auswahl an.',
   'agent.approval.showAll': 'Alle anzeigen ({{total}})',
   'agent.approval.showLess': 'Weniger anzeigen',
   'agent.approval.copy': 'Pfade kopieren',

@@ -368,6 +368,8 @@ export const ptBR = {
   'agent.approval.from': 'de {{server}}',
   'agent.approval.paths': 'Caminhos',
   'agent.approval.omitted': 'Outros caminhos não exibidos: {{total}}',
+  'agent.approval.tooMany':
+    'Há caminhos demais para listar todos, então isso não pode ser permitido. Peça um lote menor.',
   'agent.approval.showAll': 'Mostrar todos ({{total}})',
   'agent.approval.showLess': 'Mostrar menos',
   'agent.approval.copy': 'Copiar caminhos',

@@ -372,6 +372,8 @@ export const es = {
   'agent.approval.from': 'desde {{server}}',
   'agent.approval.paths': 'Rutas',
   'agent.approval.omitted': 'Otras rutas que no se muestran: {{total}}',
+  'agent.approval.tooMany':
+    'Hay demasiadas rutas para listarlas todas, así que no se puede permitir. Pide un lote más pequeño.',
   'agent.approval.showAll': 'Mostrar todas ({{total}})',
   'agent.approval.showLess': 'Mostrar menos',
   'agent.approval.copy': 'Copiar rutas',

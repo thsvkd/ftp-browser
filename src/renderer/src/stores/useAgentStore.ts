@@ -77,7 +77,8 @@ interface AgentStore {
   send: (text: string) => Promise<void>
   cancel: () => Promise<void>
   newConversation: () => Promise<void>
-  respond: (id: string, answer: Answer) => Promise<void>
+  /** 답을 main에 전했는가 */
+  respond: (id: string, answer: Answer) => Promise<boolean>
   revokeGrant: (id: string) => Promise<void>
   changePreset: (preset: Preset) => Promise<void>
   changeOverride: (risk: Risk, auto: boolean | null) => Promise<void>
@@ -286,6 +287,7 @@ export const useAgentStore = create<AgentStore>()(
           // 이미 닫힌 카드(false)나 실패한 응답도 목록에서 맞춰 둔다: 닫힘 이벤트가 오지 않을 수 있다
           if (r.ok && !r.data) set((s) => ({ approvals: s.approvals.filter((a) => a.id !== id) }))
           if (!r.ok) toast.error(t('agent.error.respond'), { description: r.error })
+          return r.ok
         },
         revokeGrant: async (id) => {
           await call('agent:revoke-grant', id)

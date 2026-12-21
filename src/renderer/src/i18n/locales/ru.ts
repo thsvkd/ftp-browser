@@ -397,6 +397,8 @@ export const ru = {
   'agent.approval.from': 'с {{server}}',
   'agent.approval.paths': 'Пути',
   'agent.approval.omitted': 'Другие пути, которые не показаны: {{total}}',
+  'agent.approval.tooMany':
+    'Путей слишком много, чтобы показать их все, поэтому разрешить это нельзя. Попросите выполнить действие меньшими партиями.',
   'agent.approval.showAll': 'Показать все ({{total}})',
   'agent.approval.showLess': 'Показать меньше',
   'agent.approval.copy': 'Копировать пути',

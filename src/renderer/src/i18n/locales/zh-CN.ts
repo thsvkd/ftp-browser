@@ -341,6 +341,8 @@ export const zhCN = {
   'agent.approval.from': '来自 {{server}}',
   'agent.approval.paths': '路径',
   'agent.approval.omitted': '未显示的路径：{{total}} 个',
+  'agent.approval.tooMany':
+    '路径太多，无法全部列出，因此不能允许。请让智能体分成更小的批次再请求。',
   'agent.approval.showAll': '显示全部（{{total}} 个）',
   'agent.approval.showLess': '收起',
   'agent.approval.copy': '复制路径',

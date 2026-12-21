@@ -352,6 +352,8 @@ export const ko = {
   'agent.approval.from': '{{server}}에서',
   'agent.approval.paths': '경로',
   'agent.approval.omitted': '표시하지 않은 경로: {{total}}개',
+  'agent.approval.tooMany':
+    '경로가 너무 많아 모두 보여 줄 수 없으므로 허용할 수 없습니다. 더 작은 묶음으로 나누어 요청하세요.',
   'agent.approval.showAll': '모두 보기 ({{total}}개)',
   'agent.approval.showLess': '줄여서 보기',
   'agent.approval.copy': '경로 복사',

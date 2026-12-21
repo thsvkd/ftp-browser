@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { en } from '@renderer/i18n/locales/en'
 import { useAgentStore } from '@renderer/stores/useAgentStore'
-import { ApprovalCards } from './ApprovalCards'
+import { ALLOW_DELAY_MS, ApprovalCards } from './ApprovalCards'
 import { request, resetAgentStore, stubAgentApi, type AgentApi } from './agentTestHarness'
 
 let api: AgentApi
@@ -284,17 +284,21 @@ describe('approval card contents', () => {
 })
 
 describe('approval card buttons', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  /** 카드가 맨 앞이 된 뒤 허용을 막아 두는 시간을 보낸다 */
+  const settle = (): void => void act(() => vi.advanceTimersByTime(ALLOW_DELAY_MS))
+
   it('sends allow, allow-session and deny to the card’s own id', () => {
     // covers: Test-1591
     show(request({ id: 'one' }), request({ id: 'two' }))
+    settle()
     const [first, second] = cards()
-    fireEvent.click(button(first, en['agent.approval.allow']))
-    fireEvent.click(button(first, en['agent.approval.allowSession']))
     fireEvent.click(button(second, en['agent.approval.deny']))
+    fireEvent.click(button(first, en['agent.approval.allowSession']))
     expect(api.calls('agent:approval-respond')).toEqual([
-      ['one', 'allow'],
-      ['one', 'allow-session'],
-      ['two', 'deny']
+      ['two', 'deny'],
+      ['one', 'allow-session']
     ])
   })
 
@@ -309,6 +313,7 @@ describe('approval card buttons', () => {
         canAllowSession: false
       })
     )
+    settle()
     const [card] = cards()
     expect(
       within(card).queryByRole('button', { name: en['agent.approval.allowSession'] })
@@ -362,5 +367,206 @@ describe('waiting cards', () => {
     act(() => useAgentStore.setState({ approvals: [] }))
     expect(alert().textContent).toBe('')
     expect(screen.queryByTestId('approval-cards')).toBeNull()
+  })
+})
+
+describe('clicks that carry over to the next card', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+  const wait = (ms = ALLOW_DELAY_MS): void => void act(() => vi.advanceTimersByTime(ms))
+  const flush = (): Promise<void> => act(async () => undefined)
+  const close = (id: string): void =>
+    void act(() =>
+      useAgentStore.setState((s) => ({ approvals: s.approvals.filter((r) => r.id !== id) }))
+    )
+  const allow = (card: HTMLElement): HTMLButtonElement =>
+    button(card, en['agent.approval.allow']) as HTMLButtonElement
+
+  it('holds Allow for a moment once a card comes first, but lets Deny through at once', () => {
+    // covers: Test-1620
+    show(request({ id: 'a' }))
+    const [card] = cards()
+    expect(allow(card).disabled).toBe(true)
+    expect((button(card, en['agent.approval.allowSession']) as HTMLButtonElement).disabled).toBe(
+      true
+    )
+    fireEvent.click(allow(card))
+    expect(api.calls('agent:approval-respond')).toEqual([])
+    expect((button(card, en['agent.approval.deny']) as HTMLButtonElement).disabled).toBe(false)
+    wait(ALLOW_DELAY_MS - 1)
+    expect(allow(card).disabled).toBe(true)
+    wait(1)
+    expect(allow(card).disabled).toBe(false)
+  })
+
+  it('ignores the second click of a double click that lands on the card that moved up', async () => {
+    // covers: Test-1620
+    show(request({ id: 'a' }), request({ id: 'b' }))
+    wait()
+    fireEvent.click(allow(cards()[0]))
+    await flush()
+    // main closes A, so B moves into A's place under the pointer
+    close('a')
+    fireEvent.click(allow(cards()[0]))
+    await flush()
+    expect(api.calls('agent:approval-respond')).toEqual([['a', 'allow']])
+    wait()
+    fireEvent.click(allow(cards()[0]))
+    await flush()
+    expect(api.calls('agent:approval-respond')).toEqual([
+      ['a', 'allow'],
+      ['b', 'allow']
+    ])
+  })
+
+  it('answers with the id of the card whose button was pressed, whichever place it is in', async () => {
+    // covers: Test-1620
+    show(request({ id: 'a' }), request({ id: 'b' }))
+    wait()
+    fireEvent.click(allow(cards()[1]))
+    await flush()
+    expect(api.calls('agent:approval-respond')).toEqual([['b', 'allow']])
+  })
+
+  it('locks every button of a card once it has answered, and unlocks them when the answer fails', async () => {
+    // covers: Test-1620
+    show(request({ id: 'a' }))
+    wait()
+    const [card] = cards()
+    fireEvent.click(allow(card))
+    expect((button(card, en['agent.approval.deny']) as HTMLButtonElement).disabled).toBe(true)
+    expect(allow(card).disabled).toBe(true)
+    fireEvent.click(allow(card))
+    await flush()
+    expect(api.calls('agent:approval-respond')).toHaveLength(1)
+
+    cleanup()
+    vi.unstubAllGlobals()
+    api = stubAgentApi({ 'agent:approval-respond': () => Promise.reject(new Error('down')) })
+    useAgentStore.setState({ approvals: [] })
+    show(request({ id: 'f' }))
+    wait()
+    fireEvent.click(allow(cards()[0]))
+    await flush()
+    expect(allow(cards()[0]).disabled).toBe(false)
+  })
+
+  it('takes the first focus only on the first card, and never from a confirm dialog', () => {
+    // covers: Test-1620
+    show(request({ id: 'a' }), request({ id: 'b' }), request({ id: 'c' }))
+    expect(document.activeElement).toBe(button(cards()[0], en['agent.approval.deny']))
+    cleanup()
+
+    const dialog = document.body.appendChild(document.createElement('div'))
+    dialog.setAttribute('role', 'alertdialog')
+    const ok = dialog.appendChild(document.createElement('button'))
+    ok.focus()
+    show(request({ id: 'late' }))
+    expect(document.activeElement).toBe(ok)
+    dialog.remove()
+  })
+})
+
+describe('what the card cannot show', () => {
+  it('lists every path when main sent them all, in the full view and in the copy', async () => {
+    // covers: Test-1623
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const all = Array.from({ length: 70 }, (_, i) => `/data/file-${i}.txt`)
+    show(
+      request({
+        id: 'big',
+        tool: 'delete',
+        risk: 'delete',
+        irreversible: true,
+        canAllowSession: false,
+        paths: all.slice(0, 50),
+        fullPaths: all,
+        omitted: 20
+      })
+    )
+    const [card] = cards()
+    fireEvent.click(button(card, 'Show all (70)'))
+    expect(within(card).getAllByRole('listitem')).toHaveLength(70)
+    expect(within(card).getByText('/data/file-69.txt')).toBeTruthy()
+    expect(within(card).queryByText(en['agent.approval.tooMany'])).toBeNull()
+    fireEvent.click(button(card, en['agent.approval.copy']))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(all.join('\n')))
+  })
+
+  it('will not let a batch be allowed when some of its paths could not be listed, and says to split it', async () => {
+    // covers: Test-1623
+    vi.useFakeTimers()
+    const all = Array.from({ length: 2000 }, (_, i) => `/d/${i}`)
+    show(
+      request({
+        id: 'huge',
+        tool: 'delete',
+        risk: 'delete',
+        irreversible: true,
+        canAllowSession: false,
+        paths: all.slice(0, 50),
+        fullPaths: all,
+        omitted: 2950
+      }),
+      request({ id: 'ok', canAllowSession: true })
+    )
+    act(() => vi.advanceTimersByTime(ALLOW_DELAY_MS))
+    const [huge, fine] = cards()
+    expect(within(huge).getByText(en['agent.approval.tooMany'])).toBeTruthy()
+    expect((button(huge, en['agent.approval.allowBatch']) as HTMLButtonElement).disabled).toBe(true)
+    expect((button(huge, en['agent.approval.deny']) as HTMLButtonElement).disabled).toBe(false)
+    expect(within(fine).queryByText(en['agent.approval.tooMany'])).toBeNull()
+    expect((button(fine, en['agent.approval.allow']) as HTMLButtonElement).disabled).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('names every server a retry or cancel touches and puts each job’s server beside it', () => {
+    // covers: Test-1624
+    show(
+      request({
+        id: 'cj',
+        tool: 'cancel_jobs',
+        risk: 'write',
+        server: 'a@one:21',
+        paths: ['/x.txt', '/y.txt'],
+        jobs: [
+          { server: 'a@one:21', path: '/x.txt' },
+          { server: 'b@two:21', path: '/y.txt' }
+        ],
+        servers: ['a@one:21', 'b@two:21']
+      }),
+      request({ id: 'one', server: 'a@one:21', paths: ['/z'] })
+    )
+    const [multi, single] = cards()
+    expect(within(multi).getByText(/a@one:21, b@two:21/)).toBeTruthy()
+    const rows = within(multi).getAllByRole('listitem')
+    expect(rows[0].textContent).toBe('/x.txta@one:21')
+    expect(rows[1].textContent).toBe('/y.txtb@two:21')
+    expect(within(single).getAllByRole('listitem')[0].textContent).toBe('/z')
+  })
+
+  it('never offers a session allowance on a delete, whatever the card says', () => {
+    // covers: Test-1627
+    show(request({ id: 'liar', tool: 'delete', risk: 'delete', canAllowSession: true }))
+    expect(screen.queryByRole('button', { name: en['agent.approval.allowSession'] })).toBeNull()
+  })
+
+  it('keeps two rows of the same file name apart in the comparison', () => {
+    // covers: Test-1636
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fact = { size: 1, modifiedAt: '2024-01-02T03:04:00Z' }
+    show(
+      request({
+        id: 'twins',
+        risk: 'overwrite',
+        overwrites: [
+          { name: 'a.jpg', existing: fact, incoming: fact },
+          { name: 'a.jpg', existing: fact, incoming: null }
+        ]
+      })
+    )
+    expect(spy).not.toHaveBeenCalled()
+    spy.mockRestore()
   })
 })

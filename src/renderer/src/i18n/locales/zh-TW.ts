@@ -341,6 +341,8 @@ export const zhTW = {
   'agent.approval.from': '來自 {{server}}',
   'agent.approval.paths': '路徑',
   'agent.approval.omitted': '未顯示的路徑：{{total}} 個',
+  'agent.approval.tooMany':
+    '路徑太多，無法全部列出，因此不能允許。請讓代理程式分成較小的批次再請求。',
   'agent.approval.showAll': '顯示全部（{{total}} 個）',
   'agent.approval.showLess': '收合',
   'agent.approval.copy': '複製路徑',

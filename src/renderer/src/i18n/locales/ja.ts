@@ -357,6 +357,8 @@ export const ja = {
   'agent.approval.from': '{{server}} から',
   'agent.approval.paths': 'パス',
   'agent.approval.omitted': '表示していないパス: {{total}} 件',
+  'agent.approval.tooMany':
+    'パスが多すぎてすべてを表示できないため、許可できません。もっと小さなまとまりに分けて依頼してください。',
   'agent.approval.showAll': 'すべて表示 ({{total}} 件)',
   'agent.approval.showLess': '折りたたむ',
   'agent.approval.copy': 'パスをコピー',

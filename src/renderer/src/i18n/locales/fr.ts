@@ -373,6 +373,8 @@ export const fr = {
   'agent.approval.from': 'depuis {{server}}',
   'agent.approval.paths': 'Chemins',
   'agent.approval.omitted': 'Autres chemins non affichés : {{total}}',
+  'agent.approval.tooMany':
+    'Il y a trop de chemins pour tous les lister, donc cette action ne peut pas être autorisée. Demandez un lot plus petit.',
   'agent.approval.showAll': 'Tout afficher ({{total}})',
   'agent.approval.showLess': 'Afficher moins',
   'agent.approval.copy': 'Copier les chemins',

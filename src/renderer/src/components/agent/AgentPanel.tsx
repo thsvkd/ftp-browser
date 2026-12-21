@@ -16,6 +16,7 @@ import { useActiveTab } from '@renderer/stores/useTabsStore'
 import { AgentAccount } from './AgentAccount'
 import { AgentMessages } from './AgentMessages'
 import { ApprovalCards } from './ApprovalCards'
+import { escapeUnsafe } from '@shared/escapeUnsafe'
 import type { AgentProvider, Preset } from '@shared/types/agent'
 
 const PROVIDERS: AgentProvider[] = ['claude', 'codex']
@@ -77,7 +78,13 @@ function Grants(): React.JSX.Element | null {
   return (
     <ul aria-label={t('agent.grants')} className="flex flex-wrap gap-1 px-3 pb-1.5">
       {grants.map((g) => {
-        const label = `${t(`agent.action.${g.tool}` as MessageKey)} · ${g.server}:${g.dir}`
+        // 경로는 눈속임 문자를 풀어 쓰고, 허용 키에 든 보내는 쪽(서버와 폴더)도 보인다
+        const src = [g.source, g.srcDir].filter(Boolean).join(':')
+        const label = escapeUnsafe(
+          `${t(`agent.action.${g.tool}` as MessageKey)} · ${g.server}:${g.dir}${
+            src ? ` · ${t('agent.approval.from', { server: src })}` : ''
+          }`
+        )
         return (
           <li
             key={g.id}

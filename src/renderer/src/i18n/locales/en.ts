@@ -367,6 +367,8 @@ export const en = {
   'agent.approval.from': 'from {{server}}',
   'agent.approval.paths': 'Paths',
   'agent.approval.omitted': 'More paths not shown: {{total}}',
+  'agent.approval.tooMany':
+    'There are too many paths to list them all, so this cannot be allowed. Ask for a smaller batch.',
   'agent.approval.showAll': 'Show all ({{total}})',
   'agent.approval.showLess': 'Show fewer',
   'agent.approval.copy': 'Copy paths',

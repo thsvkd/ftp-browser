@@ -373,6 +373,8 @@ export const it = {
   'agent.approval.from': 'da {{server}}',
   'agent.approval.paths': 'Percorsi',
   'agent.approval.omitted': 'Altri percorsi non mostrati: {{total}}',
+  'agent.approval.tooMany':
+    'I percorsi sono troppi per elencarli tutti, quindi non è possibile consentirlo. Chiedi un gruppo più piccolo.',
   'agent.approval.showAll': 'Mostra tutti ({{total}})',
   'agent.approval.showLess': 'Mostra meno',
   'agent.approval.copy': 'Copia i percorsi',

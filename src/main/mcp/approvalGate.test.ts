@@ -465,6 +465,30 @@ describe('approvalGate hardening', () => {
     await many
   })
 
+  // covers: Test-1622
+  it('sends every path of a long request, up to 2,000, so the card can show all of what it asks to allow', async () => {
+    const list = (n: number): string[] => Array.from({ length: n }, (_, i) => `/d/${i}`)
+    const some = gate.authorize(callOf('delete', 'delete', { paths: list(80) }))
+    await settle()
+    expect(last().paths).toHaveLength(50)
+    expect(last().fullPaths).toEqual(list(80))
+    gate.respond(last().id, 'deny')
+    await some.catch(() => undefined)
+
+    const most = gate.authorize(callOf('delete', 'delete', { paths: list(2500) }))
+    await settle()
+    expect(last().omitted).toBe(2450)
+    expect(last().fullPaths).toEqual(list(2000))
+    gate.respond(last().id, 'deny')
+    await most.catch(() => undefined)
+
+    const few = gate.authorize(callOf('delete', 'delete', { paths: list(50) }))
+    await settle()
+    expect(last().fullPaths).toBeUndefined()
+    gate.respond(last().id, 'deny')
+    await few.catch(() => undefined)
+  })
+
   // covers: Test-1494
   it('escapes invisible filler, separator, tag and space characters, and keeps ordinary text', async () => {
     const odd = [
