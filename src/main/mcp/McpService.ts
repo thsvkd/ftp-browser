@@ -63,6 +63,8 @@ export class McpService {
   private listening: Promise<void> | null = null
   private error: string | undefined
   private token: string | undefined
+  /** 내장 에이전트가 서버를 쓰는 중이면 외부 스위치를 꺼도 서버를 닫지 않는다(외부 토큰만 거절). */
+  private builtinInUse = false
 
   constructor(
     private db: Database.Database,
@@ -83,11 +85,25 @@ export class McpService {
     return this.builtin
   }
 
+  /**
+   * 내장 에이전트가 쓸 서버 주소와 토큰. 외부 스위치가 꺼져 있어도 서버를 열고, 그 경우 외부 토큰은 거절하며
+   * 발견 파일도 쓰지 않는다(builtin-agent 단계 3).
+   */
+  async acquireBuiltin(): Promise<{ url: string; token: string }> {
+    this.builtinInUse = true
+    await this.listen()
+    if (!this.server) {
+      this.builtinInUse = false
+      throw new Error(this.error ?? 'The MCP server did not start')
+    }
+    return { url: this.getState().url, token: this.builtin }
+  }
+
   getState(): McpState {
     const url = `http://127.0.0.1:${this.port}/mcp`
     return {
-      enabled: this.readSetting('mcpEnabled') === 'true',
-      running: this.server !== null,
+      enabled: this.externalOn(),
+      running: this.server !== null && this.externalOn(),
       url,
       ...(this.token
         ? {
@@ -104,9 +120,11 @@ export class McpService {
     this.writeSetting('mcpEnabled', enabled ? 'true' : 'false')
     if (enabled) {
       await this.listen()
+      this.publishDiscovery()
     } else {
       this.error = undefined
-      await this.stop()
+      if (this.builtinInUse) this.withdrawDiscovery()
+      else await this.stop()
     }
     return this.getState()
   }
@@ -120,6 +138,7 @@ export class McpService {
 
   /** 설정은 바꾸지 않고 서버만 닫는다(앱 종료). 진행 중인 listen이 있으면 그 결과까지 닫는다. */
   async stop(): Promise<void> {
+    this.builtinInUse = false
     if (this.listening) await this.listening
     const { server, handlers } = this
     if (!server || !handlers) return
@@ -194,7 +213,7 @@ export class McpService {
 
   /** CLI(`ftpb`)가 앱을 찾는 파일을 0600으로 쓴다. 실패해도 MCP 서버는 그대로 둔다(CLI만 못 찾는다). */
   private publishDiscovery(): void {
-    if (!this.discovery || !this.token) return
+    if (!this.discovery || !this.token || !this.server || !this.externalOn()) return
     try {
       writeDiscovery(this.discovery.userDataDir, {
         url: this.getState().url,
@@ -230,8 +249,12 @@ export class McpService {
       )
     }
     const isBuiltin = same(this.builtin)
-    const isExternal = same(this.token)
+    const isExternal = this.externalOn() && same(this.token)
     return isBuiltin ? 'builtin' : isExternal ? 'external' : undefined
+  }
+
+  private externalOn(): boolean {
+    return this.readSetting('mcpEnabled') === 'true'
   }
 
   private saveNewToken(): void {
