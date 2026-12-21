@@ -28,6 +28,7 @@ import {
   type RunnerEvent
 } from './AcpRunner'
 import type { LoginState } from './cliAuth'
+import { CARD_EXPIRES_MS } from '../mcp/approvalGate'
 
 // 실제 spawn으로 흘려보내되 호출 인자를 볼 수 있게 한다
 vi.mock('child_process', async (orig) => {
@@ -774,5 +775,35 @@ describe('adapter spawn wiring', () => {
     expect(env.HOME).toBe(process.env.HOME)
     expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
     expect(env.CLAUDE_CODE_EXECUTABLE).toBe('/bin/claude')
+  })
+
+  // covers: Test-1569
+  it('fixes the connector switch and a tool timeout longer than the approval card for Claude', () => {
+    const { env } = buildLaunch('claude', '/bin/claude', dir)
+    expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false')
+    expect(Number(env.MCP_TOOL_TIMEOUT)).toBeGreaterThan(CARD_EXPIRES_MS)
+  })
+
+  // covers: Test-1570
+  it('spawns with the app values even when the user environment sets the same names', () => {
+    vi.stubEnv('ENABLE_CLAUDEAI_MCP_SERVERS', 'true')
+    vi.stubEnv('MCP_TOOL_TIMEOUT', '1')
+    vi.mocked(spawn).mockImplementationOnce(() => ({}) as ChildProcess)
+    const launch = buildLaunch('claude', '/bin/claude', dir)
+    spawnAdapterProcess(launch)
+    const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env as Record<string, string>
+    expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe('false')
+    expect(env.MCP_TOOL_TIMEOUT).toBe(launch.env.MCP_TOOL_TIMEOUT)
+    // 허용 목록에는 없으므로 앱 값이 없을 때 사용자 값은 새지 않는다
+    const bare = adapterEnv({ ...launch, env: {} })
+    expect(bare.ENABLE_CLAUDEAI_MCP_SERVERS).toBeUndefined()
+    expect(bare.MCP_TOOL_TIMEOUT).toBeUndefined()
+  })
+
+  // covers: Test-1571
+  it('does not put the Claude-only variables into the Codex launch', () => {
+    const { env } = buildLaunch('codex', '/bin/codex', dir)
+    expect(env.ENABLE_CLAUDEAI_MCP_SERVERS).toBeUndefined()
+    expect(env.MCP_TOOL_TIMEOUT).toBeUndefined()
   })
 })

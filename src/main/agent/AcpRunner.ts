@@ -4,6 +4,7 @@ import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { Readable, Writable } from 'stream'
 import type { ClientConnection, StopReason } from '@agentclientprotocol/sdk'
+import { CARD_EXPIRES_MS } from '../mcp/approvalGate'
 import { decidePermission, SERVER_NAME, type AgentProvider } from './acpPolicy'
 import { agentEnv } from './agentEnv'
 import type { CliName } from './cliLocator'
@@ -124,13 +125,24 @@ export function ensureCodexHome(userDataDir: string): string {
   return home
 }
 
+/**
+ * Claude 전용 고정 환경(사용자 값보다 앞선다, 허용 목록에는 없다).
+ * - `MCP_TOOL_TIMEOUT`: 승인 카드를 기다리는 동안 도구 호출이 끊기지 않게 카드 만료(30분)보다 길게 둔다. 설정이 없으면 60초에 끊긴다(실기 확인).
+ * - `ENABLE_CLAUDEAI_MCP_SERVERS`: `tools: []`와 `settingSources: []`로는 막히지 않는 claude.ai 계정 커넥터를 끈다(B5, B6).
+ */
+const CLAUDE_FIXED_ENV = {
+  MCP_TOOL_TIMEOUT: String(CARD_EXPIRES_MS + 5 * 60_000),
+  ENABLE_CLAUDEAI_MCP_SERVERS: 'false'
+}
+
 export function buildLaunch(
   provider: AgentProvider,
   cliPath: string,
   userDataDir: string
 ): AdapterLaunch {
   const cwd = join(userDataDir, 'agent', 'work')
-  if (provider === 'claude') return { provider, cwd, env: { CLAUDE_CODE_EXECUTABLE: cliPath } }
+  if (provider === 'claude')
+    return { provider, cwd, env: { CLAUDE_CODE_EXECUTABLE: cliPath, ...CLAUDE_FIXED_ENV } }
   return {
     provider,
     cwd,
