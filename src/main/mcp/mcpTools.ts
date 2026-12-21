@@ -219,10 +219,8 @@ const guardOf = (deps: McpToolDeps): LocalGuard =>
   localGuard(
     deps.protectedPaths,
     () => deps.allowedRoots?.() ?? [],
-    () => {
-      const ui = deps.uiContext?.get()?.active
-      return ui?.kind === 'local' ? [ui.path] : []
-    }
+    // 렌더러가 보낸 값 가운데 main이 확인한 탭 폴더만 들어 있다(`agent:ui-context`)
+    () => deps.uiContext?.get()?.tabs?.flatMap((t) => (t.kind === 'local' ? [t.path] : [])) ?? []
   )
 
 /** 호출당 경로 100개 상한(K4) */

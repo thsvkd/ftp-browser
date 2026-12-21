@@ -71,7 +71,26 @@ const INVOKE_CHANNELS = [
   'mcp:setEnabled',
   'mcp:regenerateToken',
   'agent:stop',
-  'agent:getActivity'
+  'agent:getActivity',
+  // Built-in agent (builtin-agent B20)
+  'agent:status',
+  'agent:login',
+  'agent:login-cancel',
+  'agent:start',
+  'agent:send',
+  'agent:cancel',
+  'agent:end',
+  'agent:state',
+  'agent:approval-respond',
+  'agent:approval-pending',
+  'agent:grants',
+  'agent:revoke-grant',
+  'agent:policy',
+  'agent:set-preset',
+  'agent:set-override',
+  'agent:allowed-folders',
+  'agent:set-allowed-folders',
+  'agent:ui-context'
 ] as const
 
 const EVENT_CHANNELS = [
@@ -87,7 +106,10 @@ const EVENT_CHANNELS = [
   // Agent access: the GUI follows what agents change
   'ftp:remoteChanged',
   'agent:session',
-  'agent:activity'
+  'agent:activity',
+  'agent:runner-event',
+  'agent:login-output',
+  'agent:approval'
 ] as const
 
 type InvokeChannel = (typeof INVOKE_CHANNELS)[number]

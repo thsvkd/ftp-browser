@@ -9,8 +9,9 @@ import { decidePermission, SERVER_NAME, type AgentProvider } from './acpPolicy'
 import { agentEnv } from './agentEnv'
 import type { CliName } from './cliLocator'
 import type { LoginState } from './cliAuth'
+import type { RunnerEvent } from '@shared/types/agent'
 
-export type { AgentProvider }
+export type { AgentProvider, RunnerEvent }
 
 /** 어댑터를 띄우는 방법. `env`는 앱이 덧붙이는 변수만 담는다(실제 spawn이 process.env 위에 얹는다). */
 export interface AdapterLaunch {
@@ -18,14 +19,6 @@ export interface AdapterLaunch {
   env: Record<string, string>
   cwd: string
 }
-
-export type RunnerEvent =
-  | { type: 'state'; state: 'starting' | 'ready' | 'running' | 'stopped' | 'login-required' }
-  | { type: 'text'; text: string }
-  | { type: 'tool'; id: string; title?: string; status?: string }
-  | { type: 'rejected'; title: string }
-  /** 로그인 CLI가 출력한 한 줄(브라우저 주소나 기기 코드). 서비스가 내보낸다. */
-  | { type: 'login-output'; line: string }
 
 export type StartResult =
   | { ok: true }

@@ -5,11 +5,17 @@ import type Database from 'better-sqlite3'
 import { connKey } from '@shared/connKey'
 import { AgentError, foldName, relayEnds, resolveServer, type AgentDeps } from './agentOps'
 import { peekSession } from './agentTarget'
-import type { Risk } from './riskPolicy'
+import type {
+  Answer,
+  ApprovalRequest,
+  GateEvent,
+  Policy,
+  Preset,
+  Risk,
+  SessionGrant
+} from '@shared/types/agent'
 
-/** 승인 모드(builtin-agent B9). `auto`는 메모리에만 두고 앱을 다시 켜면 `all`로 돌아간다(B10). */
-export type Preset = 'all' | 'edit' | 'auto'
-export type Answer = 'allow' | 'deny' | 'allow-session'
+export type { Preset, Answer, Policy, ApprovalRequest, GateEvent }
 
 const ORDER: readonly Risk[] = ['read', 'write', 'upload', 'overwrite', 'delete']
 const rank = (risk: Risk): number => ORDER.indexOf(risk)
@@ -48,42 +54,6 @@ export function dbSettings(db: Database.Database): SettingsStore {
   }
 }
 
-export interface Policy {
-  preset: Preset
-  /** 단계별 재정의: true는 묻지 않고, false는 늘 묻는다. 없으면 프리셋을 따른다. */
-  overrides: Partial<Record<Risk, boolean>>
-}
-
-/** 승인 카드가 보일 내용(B11). UI는 4단계다. */
-export interface ApprovalRequest {
-  id: string
-  tool: string
-  risk: Risk
-  scope: 'local' | 'remote' | 'both'
-  /** 호출이 실행될 서버(연결 키). 카드가 보이는 서버로만 실행된다(B11). */
-  server?: string
-  sourceServer?: string
-  /** 카드에 보일 경로: 제어·방향 바꿈·폭 없는 문자는 이스케이프하고 긴 경로는 가운데를 줄였다 */
-  paths: string[]
-  /** `paths`가 상한을 넘어 싣지 못한 경로의 수 */
-  omitted?: number
-  /** `chmod`의 권한 값 */
-  mode?: string
-  jobIds?: string[]
-  /** `retry_jobs`·`cancel_jobs`가 건드리는 작업의 서버와 대상(서버마다 한 건은 싣는다) */
-  jobs?: Array<{ server?: string; path: string }>
-  /** 카드에 싣지 못한 작업까지 포함해 호출이 건드리는 서버 전체 */
-  servers?: string[]
-  /** 삭제는 휴지통이 없어 되돌릴 수 없다 */
-  irreversible: boolean
-  /** 삭제에는 "이 세션 동안 허용"이 없다(B12) */
-  canAllowSession: boolean
-}
-
-export type GateEvent =
-  | { type: 'request'; request: ApprovalRequest }
-  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' | 'disconnected' | 'expired' }
-
 /** 게이트가 검사할 호출 하나 */
 export interface GateCall {
   tool: string
@@ -101,16 +71,7 @@ export interface GateCall {
   signal?: AbortSignal
 }
 
-interface Grant {
-  server: string
-  /** 서버 간 복사만: 보내는 쪽 */
-  source?: string
-  /** 서버 간 복사만: 보내는 쪽 폴더 */
-  srcDir?: string
-  dir: string
-  tool: string
-  risk: Risk
-}
+type Grant = SessionGrant
 
 // 쓰는 폴더를 앞에 둔다: 경로가 많아 카드가 잘려도 어디에 쓰는지는 보인다
 const PATH_KEYS = [
@@ -228,6 +189,10 @@ export interface ApprovalGate {
   cancelAll(): void
   /** 그 연결이 끊기면 그 서버의 세션 허용을 지운다(B12) */
   dropServer(server: string): void
+  /** 지금 살아 있는 세션 허용(칩 UI용, B12) */
+  grants(): SessionGrant[]
+  /** 세션 허용 하나를 바로 해제한다. 없는 id면 false */
+  revokeGrant(id: string): boolean
   /**
    * 도구를 시작해도 되는지 정한다. 허용되면 서버를 묶은 입력을 돌려주고(승인 뒤 마지막 사용 연결이 바뀌어도
    * 카드가 보인 서버에서 실행된다, B11), 거부·중지면 던진다.
@@ -261,6 +226,14 @@ export function createApprovalGate(
   const drops = new Map<string, number>()
   const listeners = new Set<(event: GateEvent) => void>()
   const emit = (event: GateEvent): void => listeners.forEach((listener) => listener(event))
+  // 허용 목록이 바뀐 것을 알린다. 구독자가 던져도 허용 변경은 이미 끝났다
+  const grantsChanged = (): void => {
+    try {
+      emit({ type: 'grants' })
+    } catch {
+      // 알리지 못했을 뿐이다
+    }
+  }
 
   const autoRuns = (risk: Risk): boolean => overrides[risk] ?? rank(risk) < AUTO_BELOW[preset]
 
@@ -532,7 +505,15 @@ export function createApprovalGate(
         dir !== undefined &&
         (!needsSrc(call.tool) || srcDir !== undefined)
       ) {
-        flags.grants.push({ server, source: sourceOf(input), srcDir, dir, tool: call.tool, risk })
+        flags.grants.push({
+          id: randomUUID(),
+          server,
+          source: sourceOf(input),
+          srcDir,
+          dir,
+          tool: call.tool,
+          risk
+        })
       }
     }
   }
@@ -586,8 +567,20 @@ export function createApprovalGate(
         const touched = [request.server, request.sourceServer, ...(request.servers ?? [])]
         if (touched.includes(server)) finish('disconnected')
       }
+      const before = grants.length
       for (let i = grants.length - 1; i >= 0; i--)
         if (grants[i].server === server || grants[i].source === server) grants.splice(i, 1)
+      if (grants.length !== before) grantsChanged()
+    },
+
+    grants: (): SessionGrant[] => grants.map((g) => ({ ...g })),
+
+    revokeGrant(id: string): boolean {
+      const i = grants.findIndex((g) => g.id === id)
+      if (i < 0) return false
+      grants.splice(i, 1)
+      grantsChanged()
+      return true
     },
 
     /**
@@ -606,6 +599,7 @@ export function createApprovalGate(
           : stoppedError()
       }
       grants.push(...flags.grants)
+      if (flags.grants.length > 0) grantsChanged()
       return input
     }
   }

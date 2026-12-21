@@ -198,8 +198,14 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   overrides decide whether to ask, and `authorize` waits for `respond`. Only `allow` and
   `allow-session` approve. It rates again right before running and asks again when the risk rose;
   a session allowance covers one folder, one server, one tool. Auto mode and a turned-off delete or
-  overwrite question never survive an app restart. `subscribe` and `pending()` feed the window (UI is
-  phase 4). Test numbers 1400–1410 and 1484–1495.
+  overwrite question never survive an app restart. `subscribe`, `pending()` and `grants()` feed the
+  window through the IPC below (the UI is phase 4b). Test numbers 1400–1410 and 1484–1495.
+- Built-in agent IPC (`ipc/agentChatHandlers.ts`, spec B20, shared types `shared/types/agent.ts`):
+  `agent:*` channels for sign-in, the conversation (one provider at a time; starting the other ends
+  the open one), approvals, policy, session allowances, extra allowed folders (`agent.allowedFolders`,
+  validated by `localGuard`) and tab locations (`agent:ui-context`; a local tab folder counts as
+  allowed only when `LocalFileSystem.wasListed`). The spec's B20 tables are the channel list. Test
+  numbers 1572–1585.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.

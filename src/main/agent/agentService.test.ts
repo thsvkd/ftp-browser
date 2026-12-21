@@ -58,7 +58,7 @@ describe('agentService', () => {
   it('logs in through the CLI of the provider, Codex in the app-private home', async () => {
     const { service, userDataDir, auth } = make()
     expect(await service.login('claude')).toBe('logged-in')
-    expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude', expect.any(Function))
+    expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude', expect.any(Function), undefined)
     await service.login('codex', { deviceAuth: true })
     expect(auth.codexLogin).toHaveBeenCalledWith(
       '/bin/codex',
@@ -209,5 +209,43 @@ describe('agentService login output', () => {
       ['claude', { type: 'login-output', line: 'Visit https://claude.example/login' }],
       ['codex', { type: 'login-output', line: 'Enter code AB-12' }]
     ])
+  })
+})
+
+describe('agentService conversation lifecycle', () => {
+  // covers: Test-1584
+  it('reports whether the CLI is installed and hands the cancel signal to the login', async () => {
+    const { service, auth } = make()
+    expect(service.installed('claude')).toBe(true)
+    const abort = new AbortController()
+    await service.login('claude', { signal: abort.signal })
+    expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude', expect.any(Function), abort.signal)
+    await service.login('codex', { signal: abort.signal })
+    expect(auth.codexLogin).toHaveBeenCalledWith(
+      '/bin/codex',
+      expect.any(String),
+      expect.objectContaining({ signal: abort.signal })
+    )
+    const none = createAgentService({
+      userDataDir: tmp(),
+      acquireMcp: async () => ({ url: '', token: '' }),
+      activity: { stop: () => undefined },
+      gate: { cancelAll: () => undefined },
+      locate: () => null,
+      onEvent: () => undefined
+    })
+    expect(none.installed('codex')).toBe(false)
+  })
+
+  // covers: Test-1584
+  it('end() closes the runner of that provider and the next runner() is a fresh one', () => {
+    const { service } = make()
+    const first = service.runner('claude')
+    const other = service.runner('codex')
+    service.end('claude')
+    expect(service.runner('claude')).not.toBe(first)
+    expect(service.runner('codex')).toBe(other)
+    service.end('claude')
+    service.end('claude')
   })
 })

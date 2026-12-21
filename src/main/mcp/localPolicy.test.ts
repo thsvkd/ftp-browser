@@ -513,8 +513,12 @@ describe('round 3: aliases, planned destinations, links and write roots', () => 
     const listed = await call(client, 'local_list_directory', { path: outside })
     expect(listed.isError, textOf(listed)).toBeFalsy()
 
-    const store = createUiContextStore()
-    store.set({ active: { kind: 'local', path: outside }, selection: [] })
+    const store = createUiContextStore(() => true)
+    store.set({
+      active: { kind: 'local', path: outside },
+      selection: [],
+      tabs: [{ kind: 'local', path: outside }]
+    })
     const open = createHarness({
       audience: 'builtin',
       localFs: new LocalFileSystem(),
@@ -796,8 +800,12 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     // covers: Test-1464
     const elsewhere = path.join(tmp, 'elsewhere')
     await put(path.join(elsewhere, 'a.txt'), 'a')
-    const store = createUiContextStore()
-    store.set({ active: { kind: 'local', path: elsewhere }, selection: [] })
+    const store = createUiContextStore(() => true)
+    store.set({
+      active: { kind: 'local', path: elsewhere },
+      selection: [],
+      tabs: [{ kind: 'local', path: elsewhere }]
+    })
     const tab = await asBuiltin({ uiContext: store })
     forbidden(await call(tab.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
     expect(await exists(path.join(elsewhere, 'a.txt'))).toBe(true)
@@ -808,6 +816,29 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     forbidden(await call(client, 'local_rename', { from: at('lnk'), to: at('moved') }))
     expect(await exists(at('moved'))).toBe(false)
     expect(await exists(at('lnk'))).toBe(true)
+  })
+
+  it('does not make the active tab alone a place to change: only the verified tab list counts', async () => {
+    // covers: Test-1585
+    const elsewhere = inHome('active-only')
+    await put(path.join(elsewhere, 'a.txt'), 'a')
+    const store = createUiContextStore(() => true)
+    store.set({ active: { kind: 'local', path: elsewhere }, selection: [], tabs: [] })
+    const tab = await asBuiltin({ uiContext: store })
+    forbidden(await call(tab.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
+    await tab.close()
+
+    // 목록으로 연 적이 없는 폴더는 탭에 적혀 있어도 허용 폴더가 아니다
+    const unlisted = createUiContextStore(() => false)
+    unlisted.set({
+      active: { kind: 'local', path: elsewhere },
+      selection: [],
+      tabs: [{ kind: 'local', path: elsewhere }]
+    })
+    const closed = await asBuiltin({ uiContext: unlisted })
+    forbidden(await call(closed.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
+    expect(await exists(path.join(elsewhere, 'a.txt'))).toBe(true)
+    await closed.close()
   })
 
   it('rates a name that differs from a remote one only in letter case or Unicode form as overwrite', async () => {

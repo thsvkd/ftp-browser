@@ -1,8 +1,9 @@
 import type { PermissionOption, RequestPermissionRequest } from '@agentclientprotocol/sdk'
+import type { AgentProvider } from '@shared/types/agent'
 
 /** 에이전트에게 주는 우리 MCP 서버의 이름. 이 이름의 도구만 허용한다(B6). */
 export const SERVER_NAME = 'ftp-browser'
-export type AgentProvider = 'claude' | 'codex'
+export type { AgentProvider }
 
 export type PermissionDecision = { allow: true; optionId: string } | { allow: false; title: string }
 

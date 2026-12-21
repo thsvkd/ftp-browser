@@ -124,6 +124,47 @@ describe('preload api', () => {
     }
   })
 
+  it('allows the built-in agent channels and only those', async () => {
+    // covers: Test-1583
+    const api = await loadExposedApi()
+    const invoke = api.invoke as (channel: string, ...args: unknown[]) => Promise<unknown>
+    const on = api.on as (channel: string, callback: (...args: unknown[]) => void) => () => void
+
+    for (const channel of [
+      'agent:status',
+      'agent:login',
+      'agent:login-cancel',
+      'agent:start',
+      'agent:send',
+      'agent:cancel',
+      'agent:end',
+      'agent:state',
+      'agent:approval-respond',
+      'agent:approval-pending',
+      'agent:grants',
+      'agent:revoke-grant',
+      'agent:policy',
+      'agent:set-preset',
+      'agent:set-override',
+      'agent:allowed-folders',
+      'agent:set-allowed-folders',
+      'agent:ui-context'
+    ]) {
+      await invoke(channel, 'arg')
+      expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(channel, 'arg')
+    }
+    for (const channel of ['agent:runner-event', 'agent:login-output', 'agent:approval']) {
+      const callback = vi.fn()
+      on(channel, callback)
+      const listener = vi.mocked(ipcRenderer.on).mock.calls.at(-1)?.[1]
+      expect(ipcRenderer.on).toHaveBeenLastCalledWith(channel, expect.any(Function))
+      listener?.({} as Electron.IpcRendererEvent, { channel })
+      expect(callback).toHaveBeenCalledWith({ channel })
+    }
+    await expect(invoke('agent:run-anything')).rejects.toThrow('IPC channel not allowed')
+    expect(() => on('agent:secret-event', vi.fn())).toThrow('IPC event channel not allowed')
+  })
+
   it('allows the agent stop call and the activity event', async () => {
     // covers: Test-1353
     const api = await loadExposedApi()

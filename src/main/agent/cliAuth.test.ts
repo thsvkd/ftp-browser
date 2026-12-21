@@ -160,6 +160,48 @@ describe('spawnRun', () => {
   })
 })
 
+describe('login cancel', () => {
+  const fakeChild = (): ReturnType<typeof Object.assign> & { kill: ReturnType<typeof vi.fn> } =>
+    Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn()
+    })
+
+  // covers: Test-1581
+  it('kills the CLI when the signal aborts, and at once when it was already aborted', async () => {
+    const child = fakeChild()
+    vi.mocked(spawn).mockImplementationOnce(() => child as unknown as ChildProcess)
+    const abort = new AbortController()
+    const done = spawnRun('/bin/claude', ['auth', 'login'], { signal: abort.signal })
+    expect(child.kill).not.toHaveBeenCalled()
+    abort.abort()
+    expect(child.kill).toHaveBeenCalledTimes(1)
+    child.emit('close', null)
+    expect((await done).code).toBeNull()
+
+    const late = fakeChild()
+    vi.mocked(spawn).mockImplementationOnce(() => late as unknown as ChildProcess)
+    const finished = spawnRun('/bin/claude', ['auth', 'login'], { signal: abort.signal })
+    expect(late.kill).toHaveBeenCalledTimes(1)
+    late.emit('close', null)
+    await finished
+  })
+
+  // covers: Test-1581
+  it('hands the signal of both logins to the CLI run', async () => {
+    const signals: Array<AbortSignal | undefined> = []
+    const auth = createCliAuth(async (_file, args, opts) => {
+      if (!args.includes('status')) signals.push(opts?.signal)
+      return { code: 1, stdout: '', stderr: 'Not logged in' }
+    })
+    const abort = new AbortController()
+    await auth.claudeLogin('/bin/claude', undefined, abort.signal)
+    await auth.codexLogin('/bin/codex', '/home', { signal: abort.signal })
+    expect(signals).toEqual([abort.signal, abort.signal])
+  })
+})
+
 describe('login output lines', () => {
   // covers: Test-1553
   it('splits the CLI output into plain lines and skips empty ones', async () => {

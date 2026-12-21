@@ -21,6 +21,7 @@ import {
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
 import { createAgentService } from './agent/agentService'
+import { registerAgentChatHandlers } from './ipc/agentChatHandlers'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
 import { createApprovalGate, dbSettings } from './mcp/approvalGate'
 import { createUiContextStore } from './mcp/uiContext'
@@ -163,13 +164,14 @@ app.whenReady().then(() => {
 
   // 에이전트(내장 MCP 서버, ftpb)는 GUI와 같은 연결·전송 큐·파일 작업·썸네일 캐시를 쓴다(기본 꺼짐).
   // 도구마다 대상 연결을 고른다(server 인자, 마지막 사용 연결, 유일한 연결 — multi-connection MC18).
+  // macOS에서 다시 만든 창도 받는다
+  const broadcast = (channel: string, payload: unknown): void => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.webContents.isDestroyed()) w.webContents.send(channel, payload)
+    }
+  }
   const activity = createAgentActivity(
-    (event) => {
-      // macOS에서 다시 만든 창도 받는다
-      for (const w of BrowserWindow.getAllWindows()) {
-        if (!w.webContents.isDestroyed()) w.webContents.send('agent:activity', event)
-      }
-    },
+    (event) => broadcast('agent:activity', event),
     hub,
     operationManager
   )
@@ -187,24 +189,15 @@ app.whenReady().then(() => {
     activity,
     // 접속 토큰이 든 앱 데이터 폴더는 에이전트가 읽지 못한다
     protectedPaths: [app.getPath('userData')],
-    // 내장 에이전트가 바꿔도 되는 기본 폴더. 사용자가 더하는 폴더(`agent.allowedFolders`)는 설정 화면(4단계)이 채운다.
-    allowedRoots: () =>
-      (['documents', 'downloads', 'desktop', 'pictures', 'videos', 'music'] as const).flatMap(
-        (name) => {
-          try {
-            return [app.getPath(name)]
-          } catch {
-            return []
-          }
-        }
-      ),
+    // 내장 에이전트가 바꿔도 되는 폴더: 고정 폴더 여섯과 사용자가 더한 폴더(`agentChat.allowedRoots`)
+    allowedRoots: () => agentChat.allowedRoots(),
     onSession: (event) => {
       if (!win.isDestroyed()) win.webContents.send('agent:session', event)
     }
   }
   // 내장 에이전트(단계 3)의 호출은 확인 게이트를 거치고, 외부 에이전트 호출은 지금처럼 그대로 실행한다(B13).
   const approvalGate = createApprovalGate(dbSettings(db))
-  const uiContext = createUiContextStore()
+  const uiContext = createUiContextStore((dir) => localFs.wasListed(dir))
   registry.on('connectionStatus', (state: { server: string; status: string }) => {
     if (state.status !== 'connected') approvalGate.dropServer(state.server)
   })
@@ -225,15 +218,36 @@ app.whenReady().then(() => {
   )
   registerAgentHandlers(activity)
   void mcp.init()
-  // 내장 에이전트 구동기(단계 3). 채팅 IPC와 화면은 단계 4가 이 서비스에 붙는다.
+  // 내장 에이전트 구동기(단계 3)와 그 IPC(단계 4a). 한 번에 하나의 대화만 연다.
   const agentService = createAgentService({
     userDataDir: app.getPath('userData'),
     acquireMcp: () => mcp.acquireBuiltin(),
     activity,
     gate: approvalGate,
-    onEvent: () => undefined
+    onEvent: (provider, event) => agentChat.onEvent(provider, event)
   })
+  const agentChat = registerAgentChatHandlers({
+    service: agentService,
+    gate: approvalGate,
+    uiContext,
+    settings: dbSettings(db),
+    defaultFolders: () =>
+      (['documents', 'downloads', 'desktop', 'pictures', 'videos', 'music'] as const).flatMap(
+        (name) => {
+          try {
+            return [app.getPath(name)]
+          } catch {
+            return []
+          }
+        }
+      ),
+    protectedPaths: [app.getPath('userData')],
+    broadcast
+  })
+  // 창을 닫으면 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가 `agent:state`와 `agent:approval-pending`으로 다시 그린다.
+  win.on('closed', () => agentChat.end())
   app.on('will-quit', () => {
+    agentChat.dispose()
     agentService.dispose()
     void mcp.stop()
   })

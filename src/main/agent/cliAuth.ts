@@ -1,5 +1,6 @@
 import { spawn } from 'child_process'
 import { StringDecoder } from 'string_decoder'
+import type { LoginState } from '@shared/types/agent'
 import { agentEnv } from './agentEnv'
 
 export interface RunResult {
@@ -10,9 +11,15 @@ export interface RunResult {
 export type Run = (
   file: string,
   args: string[],
-  opts?: { env?: Record<string, string>; timeoutMs?: number; onLine?: (line: string) => void }
+  opts?: {
+    env?: Record<string, string>
+    timeoutMs?: number
+    onLine?: (line: string) => void
+    /** abort되면 자식을 죽인다(로그인 [취소]) */
+    signal?: AbortSignal
+  }
 ) => Promise<RunResult>
-export type LoginState = 'logged-in' | 'logged-out' | 'unknown'
+export type { LoginState }
 
 const STATUS_TIMEOUT_MS = 15_000
 // 브라우저에서 로그인을 끝낼 시간을 준다
@@ -74,6 +81,8 @@ export const spawnRun: Run = (file, args, opts) =>
       windowsHide: true
     })
     const timer = setTimeout(() => child.kill(), opts?.timeoutMs ?? STATUS_TIMEOUT_MS)
+    if (opts?.signal?.aborted) child.kill()
+    else opts?.signal?.addEventListener('abort', () => child.kill(), { once: true })
     child.stdout.on('data', out.write)
     child.stderr.on('data', err.write)
     let finished = false
@@ -95,12 +104,16 @@ export const spawnRun: Run = (file, args, opts) =>
  */
 export function createCliAuth(run: Run = spawnRun): {
   claudeStatus(claude: string): Promise<LoginState>
-  claudeLogin(claude: string, onLine?: (line: string) => void): Promise<LoginState>
+  claudeLogin(
+    claude: string,
+    onLine?: (line: string) => void,
+    signal?: AbortSignal
+  ): Promise<LoginState>
   codexStatus(codex: string, codexHome: string): Promise<LoginState>
   codexLogin(
     codex: string,
     codexHome: string,
-    opts?: { deviceAuth?: boolean; onLine?: (line: string) => void }
+    opts?: { deviceAuth?: boolean; onLine?: (line: string) => void; signal?: AbortSignal }
   ): Promise<LoginState>
 } {
   const claudeStatus = async (claude: string): Promise<LoginState> => {
@@ -127,8 +140,8 @@ export function createCliAuth(run: Run = spawnRun): {
   }
   return {
     claudeStatus,
-    async claudeLogin(claude, onLine) {
-      await run(claude, ['auth', 'login'], { timeoutMs: LOGIN_TIMEOUT_MS, onLine })
+    async claudeLogin(claude, onLine, signal) {
+      await run(claude, ['auth', 'login'], { timeoutMs: LOGIN_TIMEOUT_MS, onLine, signal })
       return claudeStatus(claude)
     },
     codexStatus,
@@ -137,7 +150,8 @@ export function createCliAuth(run: Run = spawnRun): {
       await run(codex, args, {
         env: { CODEX_HOME: codexHome },
         timeoutMs: LOGIN_TIMEOUT_MS,
-        onLine: opts?.onLine
+        onLine: opts?.onLine,
+        signal: opts?.signal
       })
       return codexStatus(codex, codexHome)
     }

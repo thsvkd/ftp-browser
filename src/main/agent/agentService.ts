@@ -14,11 +14,20 @@ export interface AgentServiceDeps {
   onEvent: (provider: AgentProvider, event: RunnerEvent) => void
 }
 
-/** 내장 에이전트 두 종(Claude, Codex)의 구동기와 로그인을 한 곳에서 다룬다. IPC는 단계 4가 이 객체에 붙는다. */
+export type AgentService = ReturnType<typeof createAgentService>
+
+/** 내장 에이전트 두 종(Claude, Codex)의 구동기와 로그인을 한 곳에서 다룬다. IPC는 `agentChatHandlers.ts`가 붙는다. */
 export function createAgentService(deps: AgentServiceDeps): {
   runner(provider: AgentProvider): Runner
+  /** 그 제공자의 CLI(`claude`, `codex`)가 이 컴퓨터에 있는가 */
+  installed(provider: AgentProvider): boolean
   status(provider: AgentProvider): Promise<LoginState>
-  login(provider: AgentProvider, opts?: { deviceAuth?: boolean }): Promise<LoginState>
+  login(
+    provider: AgentProvider,
+    opts?: { deviceAuth?: boolean; signal?: AbortSignal }
+  ): Promise<LoginState>
+  /** 그 제공자의 구동기를 닫고 잊는다. 다음 `runner()`는 새 대화를 연다 */
+  end(provider: AgentProvider): void
   stopApp(): void
   dispose(): void
 } {
@@ -59,6 +68,11 @@ export function createAgentService(deps: AgentServiceDeps): {
       }
       return r
     },
+    installed: (provider) => locate(provider) !== null,
+    end(provider) {
+      runners.get(provider)?.dispose()
+      runners.delete(provider)
+    },
     async status(provider) {
       const cli = locate(provider)
       return cli ? statusOf(provider, cli) : 'unknown'
@@ -69,7 +83,7 @@ export function createAgentService(deps: AgentServiceDeps): {
       const onLine = (line: string): void => deps.onEvent(provider, { type: 'login-output', line })
       try {
         return provider === 'claude'
-          ? await auth.claudeLogin(cli, onLine)
+          ? await auth.claudeLogin(cli, onLine, opts?.signal)
           : await auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), { ...opts, onLine })
       } catch {
         return 'unknown'

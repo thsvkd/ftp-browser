@@ -1308,3 +1308,84 @@ describe('the gate in the tool server', () => {
     expect(client).toBeInstanceOf(Error)
   })
 })
+
+describe('approvalGate session allowances', () => {
+  let gate: ApprovalGate
+  let events: GateEvent[]
+  beforeEach(() => {
+    gate = createApprovalGate(memory())
+    events = watch(gate)
+  })
+  const mkdir = (path: string, server = 'me@h:21'): Promise<unknown> =>
+    gate.authorize(callOf('create_directory', 'write', { path, server }))
+  const answer = async (a: 'allow' | 'allow-session'): Promise<void> => {
+    await settle()
+    gate.respond(requests(events).at(-1)!.id, a)
+  }
+
+  // covers: Test-1577
+  it('lists what the user allowed for the session and revokes one, so the same call asks again', async () => {
+    const first = mkdir('/site/a')
+    await answer('allow-session')
+    await first
+    expect(gate.grants()).toEqual([
+      expect.objectContaining({
+        id: expect.any(String),
+        tool: 'create_directory',
+        risk: 'write',
+        server: 'me@h:21',
+        dir: '/site'
+      })
+    ])
+    // 목록을 고쳐도 게이트 안의 허용은 그대로다
+    gate.grants()[0].dir = '/elsewhere'
+    expect(gate.grants()[0].dir).toBe('/site')
+
+    await mkdir('/site/b')
+    expect(requests(events)).toHaveLength(1)
+
+    events.length = 0
+    expect(gate.revokeGrant(gate.grants()[0].id)).toBe(true)
+    expect(events).toEqual([{ type: 'grants' }])
+    expect(gate.grants()).toEqual([])
+    expect(gate.revokeGrant('nope')).toBe(false)
+
+    const again = mkdir('/site/c')
+    await settle()
+    expect(requests(events)).toHaveLength(1)
+    gate.respond(requests(events)[0].id, 'allow')
+    await again
+  })
+
+  // covers: Test-1577
+  it('announces the change when a lost connection takes its allowances away, and a plain allow adds none', async () => {
+    const plain = mkdir('/x/a')
+    await answer('allow')
+    await plain
+    expect(gate.grants()).toEqual([])
+    expect(events.filter((e) => e.type === 'grants')).toEqual([])
+
+    const granted = mkdir('/site/a')
+    await answer('allow-session')
+    await granted
+    expect(events.filter((e) => e.type === 'grants')).toHaveLength(1)
+
+    gate.dropServer('other@h:21')
+    expect(events.filter((e) => e.type === 'grants')).toHaveLength(1)
+    gate.dropServer('me@h:21')
+    expect(events.filter((e) => e.type === 'grants')).toHaveLength(2)
+    expect(gate.grants()).toEqual([])
+  })
+
+  // covers: Test-1577
+  it('keeps the allowance when a listener throws on the change event', async () => {
+    gate.subscribe((e) => {
+      if (e.type === 'grants') throw new Error('window gone')
+    })
+    const run = mkdir('/site/a')
+    await answer('allow-session')
+    await run
+    expect(gate.grants()).toHaveLength(1)
+    expect(gate.revokeGrant(gate.grants()[0].id)).toBe(true)
+  })
+})

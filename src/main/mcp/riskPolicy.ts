@@ -1,13 +1,14 @@
 import { relayCollides, remoteExists, retryResends, uploadCollides } from './agentOps'
 import type { AgentDeps } from './agentOps'
 import { localExists, localIsDirectory } from './localOps'
+import type { Risk } from '@shared/types/agent'
 import { guardLocalArgs, skippingFs, type LocalGuard } from './localPolicy'
 
 /**
  * 도구 호출의 위험도 5단계(builtin-agent B8). `overwrite`는 도구 하나의 고정값이 아니라 호출마다 대상을 보고
  * 정한다(`classifyCall`).
  */
-export type Risk = 'read' | 'write' | 'upload' | 'overwrite' | 'delete'
+export type { Risk }
 
 /** 도구마다 고정된 위험도. 설명 첫 줄의 `[RISK: …]`와 MCP 어노테이션이 이것에서 나온다(K3). */
 export type StaticRisk = Exclude<Risk, 'overwrite'>
