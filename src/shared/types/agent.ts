@@ -16,6 +16,28 @@ export interface Policy {
   overrides: Partial<Record<Risk, boolean>>
 }
 
+/** 파일의 크기와 수정 시각(덮어쓰기 비교) */
+export interface FileFact {
+  size: number
+  modifiedAt: string
+}
+/** 덮어쓰기 카드의 한 줄: 이미 있는 것과 새로 들어올 것. 알 수 없으면 null이다. */
+export interface OverwriteRow {
+  name: string
+  existing: FileFact | null
+  incoming: FileFact | null
+}
+/**
+ * 삭제 대상 하나. 폴더는 안의 항목 수(`items`)와 파일 크기의 합(`size`)을 상한까지만 센다: `more`가 참이면
+ * 상한에서 멈췄으므로 실제는 이 값 이상이다.
+ */
+export interface DeleteTarget {
+  kind: 'file' | 'folder'
+  size: number
+  items?: number
+  more?: boolean
+}
+
 /** 승인 카드가 보일 내용(B11) */
 export interface ApprovalRequest {
   id: string
@@ -27,6 +49,15 @@ export interface ApprovalRequest {
   sourceServer?: string
   /** 카드에 보일 경로: 제어·방향 바꿈·폭 없는 문자는 이스케이프하고 긴 경로는 가운데를 줄였다 */
   paths: string[]
+  /**
+   * 이스케이프하거나 줄이기 전의 경로(`paths`와 같은 순서, 4,096자까지). 경로가 하나라도 달라졌을 때만 있다. 눈속임
+   * 문자가 그대로 들어 있으므로 화면에 보이기 전에 `escapeUnsafe`를 거친다.
+   */
+  fullPaths?: string[]
+  /** 삭제 도구(`delete`, `local_delete`)만: `paths`와 같은 순서의 대상별 종류와 크기. 읽지 못한 항목은 null */
+  targets?: Array<DeleteTarget | null>
+  /** 덮어쓰기 카드만: 있는 대상과 새로 들어올 원본의 크기·수정 시각(5건까지). 비교하지 못했으면 없다. */
+  overwrites?: OverwriteRow[]
   /** `paths`가 상한을 넘어 싣지 못한 경로의 수 */
   omitted?: number
   /** `chmod`의 권한 값 */

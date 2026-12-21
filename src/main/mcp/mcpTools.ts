@@ -14,6 +14,7 @@ import { savedOf, targetSession } from './agentTarget'
 import * as local from './localOps'
 import { localGuard, skippingFs, type LocalGuard } from './localPolicy'
 import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
+import { inspectCall, type CardDetails } from './cardDetails'
 import type { UiContextStore } from './uiContext'
 import type { ApprovalGate } from './approvalGate'
 import { dropSignal } from './connectionDrop'
@@ -911,6 +912,20 @@ export async function classifyToolCall(
   )
 }
 
+/**
+ * 승인 카드에 더할 대상의 상태(builtin-agent B11). `classifyToolCall`처럼 검증한 인자만 읽는다. 읽지 못하면 던지고
+ * 게이트는 상세 없이 카드를 낸다.
+ */
+async function inspectToolCall(
+  name: string,
+  rawArgs: unknown,
+  risk: Risk,
+  deps: McpToolDeps
+): Promise<CardDetails | undefined> {
+  const parsed = TOOLS.find((d) => d.name === name)?.input.safeParse(rawArgs)
+  return parsed?.success ? inspectCall(name, parsed.data, risk, deps) : undefined
+}
+
 /** 연결을 고르는 입력(`server`, `sourceServer`). `connect`의 `server`는 저장 서버라 묶지 않는다. */
 const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
   def.name === 'connect' || def.name === 'copy_between_servers'
@@ -991,6 +1006,7 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
                     pinRelay: def.name === 'copy_between_servers',
                     deps,
                     classify: (pinned) => classifyToolCall(def.name, pinned, deps),
+                    inspect: (pinned, risk) => inspectToolCall(def.name, pinned, risk, deps),
                     signal: cancelled.signal,
                     stopped: call?.stopped
                   })

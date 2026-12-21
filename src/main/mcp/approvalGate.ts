@@ -3,8 +3,10 @@ import { homedir } from 'os'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import { connKey } from '@shared/connKey'
+import { escapeUnsafe } from '@shared/escapeUnsafe'
 import { AgentError, foldName, relayEnds, resolveServer, type AgentDeps } from './agentOps'
 import { peekSession } from './agentTarget'
+import type { CardDetails } from './cardDetails'
 import type {
   Answer,
   ApprovalRequest,
@@ -28,6 +30,10 @@ export const CARD_EXPIRES_MS = 30 * 60_000
 /** 카드에 싣는 경로의 수와 길이 */
 const MAX_PATHS = 50
 const MAX_PATH_LENGTH = 200
+/** 전체 경로 보기에 싣는 경로의 길이 */
+const MAX_FULL_PATH = 4096
+/** 카드에 더할 대상의 상태를 읽는 데 주는 시간: 느린 서버가 카드를 막지 않게 한다 */
+const INSPECT_MS = 5_000
 /** 한 번 더 확인해야 켜는 설정: 자동 프리셋, 덮어쓰기·삭제의 확인 끄기(B10) */
 const DANGEROUS: readonly Risk[] = ['overwrite', 'delete']
 
@@ -63,6 +69,12 @@ export interface GateCall {
   deps: AgentDeps
   /** 지금 이 입력의 위험도. 승인 뒤 실행 직전에도 다시 부른다(B11). */
   classify(input: Record<string, unknown>): Promise<Risk>
+  /**
+   * 카드에 더할 대상의 상태(삭제 대상의 종류·크기, 덮어쓰기의 크기·수정 시각). 카드를 내기 직전에 한 번 부르고, 던지거나
+   * `INSPECT_MS`를 넘기면 상세 없이 카드를 낸다. 읽기만 해야 하며 결정과 실행에는 쓰이지 않는다(카드는 승인된 인자 그대로
+   * 실행한다, B11).
+   */
+  inspect?(input: Record<string, unknown>, risk: Risk): Promise<CardDetails | undefined>
   /** 서버 간 복사: `server`가 없으면 `relayEnds`와 같은 규칙으로 받는 쪽을 구해 묶는다 */
   pinRelay?: boolean
   /** 사용자가 이 호출을 중지하면 풀린다 */
@@ -150,15 +162,15 @@ function sessionSrcDir(
 
 const needsSrc = (tool: string): boolean => tool === 'copy_between_servers' || tool === 'upload'
 
-/** 눈속임이 되는 문자: 제어·서식(방향 바꿈, 폭 없는 문자, 태그), 줄·문단 구분, 보이지 않는 채움 문자, 변이 선택자, ASCII 공백이 아닌 공백 */
-const UNSAFE =
-  // 결합 문자(U+034F, 변이 선택자)를 일부러 문자 집합에 넣는다
-  // eslint-disable-next-line no-misleading-character-class
-  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u17b4\u17b5\p{Default_Ignorable_Code_Point}\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
+/** 전체 경로 보기에 싣는 경로: 비정상으로 긴 경로는 가운데를 줄인다(끝의 파일 이름은 남긴다) */
+const clip = (p: string): string =>
+  p.length > MAX_FULL_PATH
+    ? `${p.slice(0, MAX_FULL_PATH / 2)}…${p.slice(1 - MAX_FULL_PATH / 2)}`
+    : p
 
 /** 카드에 보일 경로: 눈속임이 되는 문자를 이스케이프하고 긴 경로는 가운데를 줄인다 */
 function show(p: string): string {
-  const safe = p.replace(UNSAFE, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`)
+  const safe = escapeUnsafe(p)
   return safe.length > MAX_PATH_LENGTH
     ? `${safe.slice(0, MAX_PATH_LENGTH / 2)}…${safe.slice(1 - MAX_PATH_LENGTH / 2)}`
     : safe
@@ -324,7 +336,29 @@ export function createApprovalGate(
     }
   }
 
-  function requestOf(call: GateCall, risk: Risk): ApprovalRequest {
+  /** 카드에 더할 상태. 읽지 못했거나 늦으면 없는 것으로 두고 카드를 낸다(결정에는 쓰이지 않는다). */
+  async function inspected(
+    call: GateCall,
+    input: Record<string, unknown>,
+    risk: Risk
+  ): Promise<CardDetails | undefined> {
+    if (!call.inspect) return undefined
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        call.inspect(input, risk),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), INSPECT_MS)
+        })
+      ])
+    } catch {
+      return undefined
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  function requestOf(call: GateCall, risk: Risk, details?: CardDetails): ApprovalRequest {
     const { input } = call
     const jobIds = strings(input.ids)
     const jobs = repsFirst(jobIds.length > 0 ? jobsOf(call, jobIds) : [])
@@ -334,6 +368,9 @@ export function createApprovalGate(
       typeof input.mode === 'string' || typeof input.mode === 'number'
         ? String(input.mode)
         : undefined
+    const listed = all.slice(0, MAX_PATHS)
+    const paths = listed.map(show)
+    const raw = listed.map(clip)
     return {
       id: randomUUID(),
       tool: call.tool,
@@ -341,7 +378,11 @@ export function createApprovalGate(
       scope: scopeOf(call.tool),
       ...(server !== undefined ? { server } : {}),
       ...(typeof input.sourceServer === 'string' ? { sourceServer: input.sourceServer } : {}),
-      paths: all.slice(0, MAX_PATHS).map(show),
+      paths,
+      // 줄이거나 이스케이프한 경로가 있을 때만 줄이기 전의 경로를 함께 보낸다
+      ...(paths.some((p, i) => p !== raw[i]) ? { fullPaths: raw } : {}),
+      ...(details?.targets ? { targets: details.targets.slice(0, MAX_PATHS) } : {}),
+      ...(details?.overwrites ? { overwrites: details.overwrites } : {}),
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(jobIds.length > 0 ? { jobIds: jobIds.map(show) } : {}),
@@ -361,14 +402,19 @@ export function createApprovalGate(
     }
   }
 
-  function ask(call: GateCall, risk: Risk, halt?: Promise<never>): Promise<Answer> {
+  function ask(
+    call: GateCall,
+    risk: Risk,
+    halt?: Promise<never>,
+    details?: CardDetails
+  ): Promise<Answer> {
     if (pending.size >= MAX_PENDING) {
       throw new AgentError(
         'TOO_MANY_PENDING',
         'Too many actions are waiting for the user to approve. Wait until the user answers them.'
       )
     }
-    const request = requestOf(call, risk)
+    const request = requestOf(call, risk, details)
     const { id } = request
     return new Promise<Answer>((resolve, reject) => {
       const finish = (answer: Closing): void => {
@@ -489,7 +535,9 @@ export function createApprovalGate(
       if (approved !== undefined && rank(risk) <= rank(approved)) return input
       if (autoRuns(risk) || (overrides[risk] !== false && granted(pinned, risk, server)))
         return input
-      const answer = await ask(pinned, risk, halt)
+      const details = await race(inspected(pinned, input, risk))
+      if (cancelled()) throw endError()
+      const answer = await ask(pinned, risk, halt, details)
       // 응답이 온 사이에 중지됐다면 허용을 남기지 않고 끝낸다
       if (cancelled()) throw endError()
       if (answer !== 'allow' && answer !== 'allow-session')
