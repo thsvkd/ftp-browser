@@ -203,9 +203,13 @@ token and wait for the user's approval (`approvalGate.ts`, below).
 - Built-in agent IPC (`ipc/agentChatHandlers.ts`, spec B20, shared types `shared/types/agent.ts`):
   `agent:*` channels for sign-in, the conversation (one provider at a time; starting the other ends
   the open one), approvals, policy, session allowances, extra allowed folders (`agent.allowedFolders`,
-  validated by `localGuard`) and tab locations (`agent:ui-context`; a local tab folder counts as
-  allowed only when `LocalFileSystem.wasListed`). The spec's B20 tables are the channel list (19
-  channels; `agent:logout` came with 4b). Test numbers 1572–1585.
+  validated by `localGuard` with the tab-folder rule: under the home folder or an external volume,
+  saves applied one at a time) and tab locations (`agent:ui-context`; local paths must be absolute;
+  a local tab folder counts as allowed only when `LocalFileSystem.wasListed`, a guard against
+  renderer bugs that assumes an uncompromised renderer). A closing window, including one recreated
+  by macOS `activate`, ends the chat, sign-in, waiting cards and the reported tabs
+  (`endChatWhenWindowCloses`). The spec's B20 tables are the channel list (19 channels;
+  `agent:logout` came with 4b). Test numbers 1572–1585 and 1605–1611.
 - Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
   (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
   state/pending cards/grants after a reload). The right rail has Info and Agent tabs
