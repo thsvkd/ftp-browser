@@ -84,3 +84,29 @@ describe('Codex login state', () => {
     expect(calls[1].args).toEqual(['login', 'status'])
   })
 })
+
+describe('login state as the real CLIs print it', () => {
+  const HOME = '/data/agent/codex'
+
+  // covers: Test-1531
+  it('reads the Codex state from stderr, where `codex login status` writes it', async () => {
+    const { auth } = harness([
+      { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' },
+      { code: 1, stdout: '', stderr: 'Not logged in\n' }
+    ])
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-in')
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-out')
+  })
+
+  // covers: Test-1532
+  it('does not count an API key as a subscription login', async () => {
+    const { auth } = harness([
+      { code: 0, stdout: '', stderr: 'API key configured - sk-...abcd\n' },
+      json({ loggedIn: true, authMethod: 'api_key', apiKeySource: 'ANTHROPIC_API_KEY' }),
+      json({ loggedIn: true, authMethod: 'claude.ai' })
+    ])
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-out')
+    expect(await auth.claudeStatus('/bin/claude')).toBe('logged-out')
+    expect(await auth.claudeStatus('/bin/claude')).toBe('logged-in')
+  })
+})

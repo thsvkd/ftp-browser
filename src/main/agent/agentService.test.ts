@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'fs'
 import { join } from 'path'
 import { createAgentService } from './agentService'
 import type { LoginState } from './cliAuth'
@@ -69,5 +70,28 @@ describe('agentService', () => {
     })
     expect(await service.status('claude')).toBe('unknown')
     expect(await service.login('codex')).toBe('unknown')
+  })
+})
+
+describe('agentService wiring', () => {
+  // covers: Test-1541
+  it('a runner [stop] ends the running tool calls and the waiting approval cards too', async () => {
+    const { service, calls } = make()
+    await service.runner('claude').cancel()
+    expect(calls.sort()).toEqual(['activity.stop', 'gate.cancelAll'])
+  })
+
+  // covers: Test-1541
+  it('dispose() drops every runner so the next call builds a fresh one', () => {
+    const { service } = make()
+    const before = service.runner('codex')
+    service.dispose()
+    expect(service.runner('codex')).not.toBe(before)
+  })
+
+  // covers: Test-1541
+  it('main closes the agent service when the app quits', () => {
+    const main = readFileSync(join(__dirname, '..', 'index.ts'), 'utf-8')
+    expect(main).toMatch(/will-quit[\s\S]*agentService\.dispose\(\)/)
   })
 })

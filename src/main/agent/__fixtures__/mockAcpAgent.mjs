@@ -32,6 +32,7 @@ const REQUESTS = {
       _meta: { claudeCode: { toolName: 'Bash' } }
     }
   },
+  'claude-ours-other-session': { sessionId: 'OTHER', toolCall: OURS_CLAUDE },
   'codex-ours': {
     toolCall: { toolCallId: 't4', kind: 'execute', status: 'pending' },
     _meta: { is_mcp_tool_approval: true }
@@ -53,8 +54,9 @@ let cancelNow
 const cancelled = new Promise((resolve) => (cancelNow = resolve))
 
 const app = agent()
-  .onRequest('initialize', ({ params }) => {
+  .onRequest('initialize', async ({ params }) => {
     log({ method: 'initialize', params })
+    if (scenario === 'hang-init') await new Promise(() => undefined)
     return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }
   })
   .onRequest('session/new', ({ params }) => {
@@ -69,6 +71,19 @@ const app = agent()
   .onRequest('session/prompt', async ({ params, client }) => {
     log({ method: 'session/prompt', params })
     if (scenario === 'auth') throw RequestError.authRequired()
+    if (scenario === 'ignore-cancel') await new Promise(() => undefined)
+    if (scenario === 'late-perm') {
+      // 중지한 뒤에 어댑터가 새 도구 호출을 시도하는 경쟁
+      await cancelled
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      const res = await client.request('session/request_permission', {
+        sessionId: 's1',
+        options: OPTIONS,
+        toolCall: OURS_CLAUDE
+      })
+      log({ method: 'permission-outcome', outcome: res.outcome })
+      return { stopReason: 'cancelled' }
+    }
     if (scenario === 'wait-cancel') {
       await cancelled
       return { stopReason: 'cancelled' }

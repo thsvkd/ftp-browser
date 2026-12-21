@@ -1,8 +1,10 @@
 import { spawn } from 'child_process'
+import { agentEnv } from './agentEnv'
 
 export interface RunResult {
   code: number | null
   stdout: string
+  stderr?: string
 }
 export type Run = (
   file: string,
@@ -15,22 +17,26 @@ const STATUS_TIMEOUT_MS = 15_000
 // 브라우저에서 로그인을 끝낼 시간을 준다
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 
-/** 자식 프로세스를 돌려 종료 코드와 stdout(64KB까지)만 돌려준다. 시간이 넘으면 죽인다. */
+/** 자식 프로세스를 돌려 종료 코드와 stdout, stderr(각 64KB까지)를 돌려준다. 시간이 넘으면 죽인다. */
 export const spawnRun: Run = (file, args, opts) =>
   new Promise((resolve) => {
     let stdout = ''
+    let stderr = ''
     const child = spawn(file, args, {
-      env: { ...process.env, ...opts?.env },
-      stdio: ['ignore', 'pipe', 'ignore'],
+      env: agentEnv(process.env, opts?.env),
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
     const timer = setTimeout(() => child.kill(), opts?.timeoutMs ?? STATUS_TIMEOUT_MS)
     child.stdout.on('data', (d: Buffer) => {
       if (stdout.length < 65_536) stdout += d.toString('utf-8')
     })
+    child.stderr.on('data', (d: Buffer) => {
+      if (stderr.length < 65_536) stderr += d.toString('utf-8')
+    })
     const done = (code: number | null): void => {
       clearTimeout(timer)
-      resolve({ code, stdout })
+      resolve({ code, stdout, stderr })
     }
     child.on('error', () => done(null))
     child.on('close', done)
@@ -49,18 +55,22 @@ export function createCliAuth(run: Run = spawnRun): {
   const claudeStatus = async (claude: string): Promise<LoginState> => {
     const { stdout } = await run(claude, ['auth', 'status'])
     try {
-      const loggedIn = (JSON.parse(stdout) as { loggedIn?: unknown }).loggedIn
-      return typeof loggedIn === 'boolean' ? (loggedIn ? 'logged-in' : 'logged-out') : 'unknown'
+      const status = JSON.parse(stdout) as { loggedIn?: unknown; authMethod?: unknown }
+      if (typeof status.loggedIn !== 'boolean') return 'unknown'
+      // API 키 인증은 구독 로그인이 아니다(B18). 키로 쓰면 과금이 구독에서 API로 바뀐다.
+      return status.loggedIn && status.authMethod !== 'api_key' ? 'logged-in' : 'logged-out'
     } catch {
       return 'unknown'
     }
   }
   const codexStatus = async (codex: string, codexHome: string): Promise<LoginState> => {
-    const { code, stdout } = await run(codex, ['login', 'status'], {
+    const { code, stdout, stderr } = await run(codex, ['login', 'status'], {
       env: { CODEX_HOME: codexHome }
     })
-    if (/not logged in/i.test(stdout)) return 'logged-out'
-    return code === 0 && /logged in/i.test(stdout) ? 'logged-in' : 'unknown'
+    // 실제 CLI는 상태 문구를 stderr에 쓴다
+    const text = `${stdout}\n${stderr ?? ''}`
+    if (/not logged in|api key/i.test(text)) return 'logged-out'
+    return code === 0 && /logged in/i.test(text) ? 'logged-in' : 'unknown'
   }
   return {
     claudeStatus,

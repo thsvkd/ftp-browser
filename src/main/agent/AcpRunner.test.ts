@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { spawn } from 'child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { spawn, type ChildProcess } from 'child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
 import {
+  adapterEnv,
   buildLaunch,
   createAcpRunner,
   type AdapterLaunch,
@@ -64,6 +65,10 @@ interface Opts {
   installed?: boolean
   login?: LoginState
   onStop?: () => void
+  startTimeoutMs?: number
+  cancelGraceMs?: number
+  mcpDelayMs?: number
+  spawnAdapter?: (launch: AdapterLaunch) => ChildProcess
 }
 
 function make(o: Opts = {}): Made {
@@ -72,12 +77,16 @@ function make(o: Opts = {}): Made {
   const launches: AdapterLaunch[] = []
   const spawnAdapter = vi.fn((launch: AdapterLaunch) => {
     launches.push(launch)
+    if (o.spawnAdapter) return o.spawnAdapter(launch)
     return spawn(process.execPath, [MOCK], {
       stdio: ['pipe', 'pipe', 'ignore'],
       env: { ...process.env, MOCK_LOG: log, MOCK_SCENARIO: o.scenario ?? 'basic' }
     })
   })
-  const mcp = vi.fn(async () => MCP)
+  const mcp = vi.fn(async () => {
+    if (o.mcpDelayMs) await new Promise((r) => setTimeout(r, o.mcpDelayMs))
+    return MCP
+  })
   const status = vi.fn(async () => o.login ?? 'logged-in')
   const runner = createAcpRunner({
     provider,
@@ -87,7 +96,9 @@ function make(o: Opts = {}): Made {
     mcp,
     spawnAdapter,
     onEvent: (e) => events.push(e),
-    onStop: o.onStop ?? (() => undefined)
+    onStop: o.onStop ?? (() => undefined),
+    startTimeoutMs: o.startTimeoutMs,
+    cancelGraceMs: o.cancelGraceMs
   })
   runners.push(runner)
   return { runner, events, launches, spawnAdapter, mcp, status }
@@ -242,13 +253,21 @@ describe('Codex launch', () => {
     expect(env.CODEX_HOME).toBe(join(dir, 'agent', 'codex'))
     expect(env.INITIAL_AGENT_MODE).toBe('read-only')
     expect(env.CODEX_PATH).toBe('/bin/codex')
-    expect(JSON.parse(env.CODEX_CONFIG).features).toEqual({
-      shell_tool: false,
-      plugins: false,
-      apps: false,
-      browser_use: false,
-      computer_use: false,
-      hooks: false
+    expect(JSON.parse(env.CODEX_CONFIG)).toEqual({
+      // 모델이 쓸 수 있는 도구는 우리 MCP 서버뿐이어야 한다(B17). 이미지 읽기와 웹 검색도 끈다.
+      features: {
+        shell_tool: false,
+        plugins: false,
+        apps: false,
+        browser_use: false,
+        computer_use: false,
+        hooks: false,
+        view_image: false,
+        multi_agent: false,
+        goals: false,
+        image_generation: false
+      },
+      web_search: 'disabled'
     })
     expect(JSON.stringify(launches[0])).not.toContain('.codex')
     expect(first('session/new')?.params._meta).toBeUndefined()
@@ -258,5 +277,111 @@ describe('Codex launch', () => {
     const { env } = buildLaunch('claude', '/bin/claude', dir)
     expect(env.CLAUDE_CODE_EXECUTABLE).toBe('/bin/claude')
     expect(Object.keys(env).filter((k) => k.startsWith('CODEX'))).toEqual([])
+  })
+})
+
+describe('AcpRunner late and foreign permission requests', () => {
+  // covers: Test-1534
+  it('rejects a permission request that arrives after the user stopped the turn', async () => {
+    const { runner } = make({ scenario: 'late-perm' })
+    await runner.start()
+    const turn = runner.send('go')
+    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await runner.cancel()
+    await turn
+    expect(first('permission-outcome')?.outcome).toEqual({ outcome: 'cancelled' })
+  })
+
+  // covers: Test-1534
+  it('rejects a request that names another session id', async () => {
+    const { runner } = make({ scenario: 'claude-ours-other-session' })
+    await runner.start()
+    await runner.send('go')
+    expect(first('permission-outcome')?.outcome).toEqual({ outcome: 'cancelled' })
+  })
+})
+
+describe('AcpRunner lifecycle limits', () => {
+  // covers: Test-1535
+  it('gives up on an adapter that never answers initialize', async () => {
+    const { runner, events } = make({ scenario: 'hang-init', startTimeoutMs: 300 })
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
+    expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+  })
+
+  // covers: Test-1536
+  it('ends a turn the adapter does not stop and frees the runner', async () => {
+    const { runner } = make({ scenario: 'ignore-cancel', cancelGraceMs: 300 })
+    await runner.start()
+    const turn = runner.send('long')
+    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await runner.cancel()
+    expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
+    expect(await runner.send('again')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+  })
+
+  // covers: Test-1537
+  it('does not spawn an adapter when dispose() comes while the MCP server is opening', async () => {
+    const { runner, spawnAdapter } = make({ mcpDelayMs: 200 })
+    const started = runner.start()
+    await new Promise((r) => setTimeout(r, 50))
+    runner.dispose()
+    expect(await started).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
+  })
+
+  // covers: Test-1538
+  it('reports START_FAILED when the adapter process cannot be spawned', async () => {
+    const { runner } = make({
+      spawnAdapter: () =>
+        spawn(join(dir, 'no-such-binary'), [], { stdio: ['pipe', 'pipe', 'ignore'] })
+    })
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+  })
+
+  // covers: Test-1539
+  it('stops the app side before it waits for the adapter to take the cancel', async () => {
+    const seen: boolean[] = []
+    const { runner } = make({
+      scenario: 'wait-cancel',
+      onStop: () => seen.push(received().some((m) => m.method === 'session/cancel'))
+    })
+    await runner.start()
+    const turn = runner.send('long')
+    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await runner.cancel()
+    await turn
+    expect(seen).toEqual([false])
+  })
+
+  // covers: Test-1542
+  it.skipIf(process.platform === 'win32')(
+    'keeps the agent folder private to the user',
+    async () => {
+      const { runner } = make({ provider: 'codex' })
+      await runner.start()
+      for (const sub of ['agent', join('agent', 'codex'), join('agent', 'work')])
+        expect(statSync(join(dir, sub)).mode & 0o077).toBe(0)
+    }
+  )
+})
+
+describe('adapter environment', () => {
+  // covers: Test-1530
+  it('does not pass API keys or Node options to the adapter, and runs it as plain Node', () => {
+    const env = adapterEnv(buildLaunch('codex', '/bin/codex', dir), {
+      PATH: '/usr/bin',
+      ANTHROPIC_API_KEY: 'k',
+      OPENAI_API_KEY: 'k',
+      NODE_OPTIONS: '--require x',
+      CODEX_HOME: '/user/.codex'
+    })
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(env.OPENAI_API_KEY).toBeUndefined()
+    expect(env.NODE_OPTIONS).toBeUndefined()
+    expect(env.CODEX_HOME).toBe(join(dir, 'agent', 'codex'))
+    expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
+    expect(env.PATH).toBe('/usr/bin')
   })
 })

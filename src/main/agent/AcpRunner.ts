@@ -5,6 +5,7 @@ import { dirname, join } from 'path'
 import { Readable, Writable } from 'stream'
 import type { ClientConnection, StopReason } from '@agentclientprotocol/sdk'
 import { decidePermission, SERVER_NAME, type AgentProvider } from './acpPolicy'
+import { agentEnv } from './agentEnv'
 import type { CliName } from './cliLocator'
 import type { LoginState } from './cliAuth'
 
@@ -43,9 +44,15 @@ export interface RunnerDeps {
   onEvent: (event: RunnerEvent) => void
   /** [중지]가 `session/cancel`과 함께 부르는 앱 쪽 중지(`agent:stop`과 승인 대기 취소) */
   onStop: () => void
+  /** `initialize`와 `session/new`를 기다리는 시간(기본 60초) */
+  startTimeoutMs?: number
+  /** [중지] 뒤에 어댑터가 턴을 끝내길 기다리는 시간(기본 10초). 넘기면 어댑터를 끊는다. */
+  cancelGraceMs?: number
 }
 
 const AUTH_REQUIRED = -32000
+const START_TIMEOUT_MS = 60_000
+const CANCEL_GRACE_MS = 10_000
 
 /** Claude는 B5의 `_meta` 3종이 없으면 기본이 모든 권한 허용이다. 항상 보낸다. */
 const CLAUDE_META = {
@@ -59,8 +66,14 @@ const CODEX_CONFIG = JSON.stringify({
     apps: false,
     browser_use: false,
     computer_use: false,
-    hooks: false
-  }
+    hooks: false,
+    // 파일 읽기 정책(B19)을 거치지 않고 모델이 이미지를 읽거나 내보내는 도구
+    view_image: false,
+    multi_agent: false,
+    goals: false,
+    image_generation: false
+  },
+  web_search: 'disabled'
 })
 
 export function codexHome(userDataDir: string): string {
@@ -91,6 +104,11 @@ const ADAPTER_PACKAGE = {
   codex: '@agentclientprotocol/codex-acp'
 } as const
 
+export const adapterEnv = (
+  launch: AdapterLaunch,
+  base: NodeJS.ProcessEnv = process.env
+): Record<string, string> => agentEnv(base, { ...launch.env, ELECTRON_RUN_AS_NODE: '1' })
+
 /** 어댑터를 Electron 자체(`ELECTRON_RUN_AS_NODE`)로 띄운다. 이 모드는 ASAR 안의 ESM과 의존 패키지를 그대로 읽는다. */
 export function spawnAdapterProcess(launch: AdapterLaunch): ChildProcess {
   const pkgJson = createRequire(__filename).resolve(
@@ -101,7 +119,7 @@ export function spawnAdapterProcess(launch: AdapterLaunch): ChildProcess {
   const entry = join(dirname(pkgJson), bin)
   return spawn(process.execPath, [entry], {
     cwd: launch.cwd,
-    env: { ...process.env, ...launch.env, ELECTRON_RUN_AS_NODE: '1' },
+    env: adapterEnv(launch),
     stdio: ['pipe', 'pipe', 'ignore'],
     windowsHide: true
   })
@@ -126,15 +144,34 @@ export function createAcpRunner(deps: RunnerDeps): {
   let sessionId: string | null = null
   let running = false
   let starting: Promise<StartResult> | null = null
+  let disposed = false
+  // [중지] 뒤 다음 `send`까지 어댑터가 새로 요청하는 권한을 모두 거절한다
+  let cancelled = false
+  let abortTurn: ((e: Error) => void) | null = null
+  let graceTimer: ReturnType<typeof setTimeout> | null = null
 
   const teardown = (): void => {
-    sessionId = null
     const c = conn
     const p = child
+    sessionId = null
     conn = null
     child = null
+    if (graceTimer) clearTimeout(graceTimer)
+    graceTimer = null
     c?.close()
     p?.kill()
+    abortTurn?.(new Error('The agent stopped.'))
+    if (p) onEvent({ type: 'state', state: 'stopped' })
+  }
+  const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The agent did not answer in time.')), ms)
+      work.then(resolve, reject).finally(() => clearTimeout(timer))
+    })
+
+  const startFailed = (): StartResult => {
+    teardown()
+    return { ok: false, code: 'START_FAILED', message: 'The agent was closed while starting.' }
   }
 
   async function doStart(): Promise<StartResult> {
@@ -146,22 +183,33 @@ export function createAcpRunner(deps: RunnerDeps): {
         message: `The ${cliName} CLI was not found. Install it, sign in, and try again.`
       }
     }
-    if ((await deps.status(cli)) === 'logged-out') {
+    const loginState = await deps.status(cli)
+    if (disposed) return startFailed()
+    if (loginState === 'logged-out') {
       onEvent({ type: 'state', state: 'login-required' })
       return { ok: false, code: 'LOGIN_REQUIRED', message: `Sign in to ${cliName} first.` }
     }
     onEvent({ type: 'state', state: 'starting' })
     try {
       const launch = buildLaunch(provider, cli, deps.userDataDir)
-      mkdirSync(launch.cwd, { recursive: true })
-      if (provider === 'codex') mkdirSync(launch.env.CODEX_HOME, { recursive: true })
+      // 로그인 정보가 들어가는 폴더라 다른 사용자가 읽지 못하게 한다
+      mkdirSync(launch.cwd, { recursive: true, mode: 0o700 })
+      if (provider === 'codex') mkdirSync(launch.env.CODEX_HOME, { recursive: true, mode: 0o700 })
       const mcp = await deps.mcp()
       const sdk = await (deps.loadSdk ?? (() => import('@agentclientprotocol/sdk')))()
+      if (disposed) return startFailed()
       const proc = (deps.spawnAdapter ?? spawnAdapterProcess)(launch)
       child = proc
+      let spawnError: (e: Error) => void = () => undefined
+      const spawnFailed = new Promise<never>((_, reject) => (spawnError = reject))
+      spawnFailed.catch(() => undefined)
+      // 이 프로세스가 지금 것일 때만 정리한다(옛 프로세스의 늦은 종료가 새 세션을 닫지 않게)
+      proc.on('error', (e) => {
+        spawnError(e)
+        if (child === proc) teardown()
+      })
       proc.on('exit', () => {
         if (child === proc) teardown()
-        onEvent({ type: 'state', state: 'stopped' })
       })
       const stream = sdk.ndJsonStream(
         Writable.toWeb(proc.stdin as Writable) as WritableStream<Uint8Array>,
@@ -170,6 +218,8 @@ export function createAcpRunner(deps: RunnerDeps): {
       const app = sdk
         .client({ name: 'ftp-browser' })
         .onRequest('session/request_permission', ({ params }) => {
+          if (cancelled || params.sessionId !== sessionId)
+            return { outcome: { outcome: 'cancelled' } }
           const decision = decidePermission(provider, params)
           if (decision.allow)
             return { outcome: { outcome: 'selected', optionId: decision.optionId } }
@@ -191,22 +241,35 @@ export function createAcpRunner(deps: RunnerDeps): {
         })
       const connection = app.connect(stream)
       conn = connection
-      await connection.agent.request('initialize', {
-        protocolVersion: sdk.PROTOCOL_VERSION,
-        clientCapabilities: {}
+      void connection.closed.then(() => {
+        if (conn === connection) teardown()
       })
-      const session = await connection.agent.request('session/new', {
-        cwd: launch.cwd,
-        mcpServers: [
-          {
-            type: 'http',
-            name: SERVER_NAME,
-            url: mcp.url,
-            headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }]
-          }
-        ],
-        ...(provider === 'claude' ? { _meta: CLAUDE_META } : {})
-      })
+      const session = await withTimeout(
+        Promise.race([
+          spawnFailed,
+          (async () => {
+            await connection.agent.request('initialize', {
+              protocolVersion: sdk.PROTOCOL_VERSION,
+              clientCapabilities: {}
+            })
+            // `sessionId`는 session/new가 답하기 전에도 세션이 권한을 물을 수 있어 먼저 받아 둔다
+            return connection.agent.request('session/new', {
+              cwd: launch.cwd,
+              mcpServers: [
+                {
+                  type: 'http',
+                  name: SERVER_NAME,
+                  url: mcp.url,
+                  headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }]
+                }
+              ],
+              ...(provider === 'claude' ? { _meta: CLAUDE_META } : {})
+            })
+          })()
+        ]),
+        deps.startTimeoutMs ?? START_TIMEOUT_MS
+      )
+      if (disposed) return startFailed()
       sessionId = session.sessionId
       onEvent({ type: 'state', state: 'ready' })
       return { ok: true }
@@ -234,12 +297,15 @@ export function createAcpRunner(deps: RunnerDeps): {
       if (running)
         return { ok: false, code: 'BUSY', message: 'A message is already being answered.' }
       running = true
+      cancelled = false
       onEvent({ type: 'state', state: 'running' })
+      const ended = new Promise<never>((_, reject) => (abortTurn = reject))
+      ended.catch(() => undefined)
       try {
-        const res = await agent.request('session/prompt', {
-          sessionId,
-          prompt: [{ type: 'text', text }]
-        })
+        const res = await Promise.race([
+          agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }),
+          ended
+        ])
         return { ok: true, stopReason: res.stopReason }
       } catch (e) {
         if (errorCode(e) === AUTH_REQUIRED) {
@@ -249,19 +315,33 @@ export function createAcpRunner(deps: RunnerDeps): {
         return { ok: false, code: 'ERROR', message: messageOf(e) }
       } finally {
         running = false
+        abortTurn = null
+        if (graceTimer) clearTimeout(graceTimer)
+        graceTimer = null
         if (sessionId) onEvent({ type: 'state', state: 'ready' })
       }
     },
 
     async cancel() {
+      cancelled = true
+      // 앱 쪽 작업과 승인 카드를 먼저 끝낸다. 어댑터가 느리거나 죽어도 도구 호출은 멈춘다.
+      deps.onStop()
+      if (!conn || !sessionId) return
+      if (running) {
+        graceTimer ??= setTimeout(() => {
+          graceTimer = null
+          teardown()
+        }, deps.cancelGraceMs ?? CANCEL_GRACE_MS)
+      }
       try {
-        if (conn && sessionId) await conn.agent.notify('session/cancel', { sessionId })
-      } finally {
-        deps.onStop()
+        await conn.agent.notify('session/cancel', { sessionId })
+      } catch {
+        teardown()
       }
     },
 
     dispose() {
+      disposed = true
       teardown()
     }
   }

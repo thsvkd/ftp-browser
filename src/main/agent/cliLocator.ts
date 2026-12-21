@@ -30,7 +30,7 @@ const realDeps = (): LocatorDeps => ({
  */
 export function locateCli(name: CliName, deps: LocatorDeps = realDeps()): string | null {
   const win = deps.platform === 'win32'
-  const { join } = win ? win32 : posix
+  const { join, isAbsolute } = win ? win32 : posix
   const extras = win
     ? [join(deps.home, '.local', 'bin'), join(deps.env.APPDATA ?? '', 'npm')]
     : [
@@ -42,7 +42,8 @@ export function locateCli(name: CliName, deps: LocatorDeps = realDeps()): string
         '/usr/local/bin'
       ]
   const dirs = [...(deps.env.PATH ?? deps.env.Path ?? '').split(win ? ';' : ':'), ...extras].filter(
-    Boolean
+    // 상대 경로 항목은 앱의 작업 폴더에 둔 가짜 CLI를 집을 수 있어 버린다
+    (dir) => dir && isAbsolute(dir)
   )
   const files = win ? [`${name}.exe`, `${name}.cmd`] : [name]
   for (const dir of dirs) {

@@ -41,4 +41,10 @@ describe('locateCli', () => {
     })
     expect(found).toBe(win32.join(dir, 'claude.exe'))
   })
+
+  // covers: Test-1533
+  it('skips PATH entries that are not absolute, so a folder next to the app cannot shadow the CLI', () => {
+    const files = ['bin/claude', './claude', 'claude']
+    expect(locateCli('claude', mac(files, { PATH: '.:bin:/usr/bin' }))).toBeNull()
+  })
 })

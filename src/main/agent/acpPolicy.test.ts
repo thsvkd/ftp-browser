@@ -31,6 +31,12 @@ describe('decidePermission', () => {
     ['a built-in tool', claudeTool('Bash')],
     ['a file edit', claudeTool('Edit', 'edit')],
     ['another MCP server', claudeTool('mcp__other__list_directory')],
+    // covers: Test-1540
+    [
+      'a server whose name only starts like ours',
+      claudeTool('mcp__ftp-browser-evil__list_directory')
+    ],
+    ['our name used as a tool prefix of another server', claudeTool('mcp__other__ftp-browser__x')],
     [
       'a tool name only mentioned in the title',
       req({ toolCall: { toolCallId: 't', kind: 'other', title: 'mcp__ftp-browser__x' } })
