@@ -20,6 +20,7 @@ import {
   registerMcpHandlers
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
+import { createAgentService } from './agent/agentService'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
 import { createApprovalGate, dbSettings } from './mcp/approvalGate'
 import { createUiContextStore } from './mcp/uiContext'
@@ -224,7 +225,18 @@ app.whenReady().then(() => {
   )
   registerAgentHandlers(activity)
   void mcp.init()
-  app.on('will-quit', () => void mcp.stop())
+  // 내장 에이전트 구동기(단계 3). 채팅 IPC와 화면은 단계 4가 이 서비스에 붙는다.
+  const agentService = createAgentService({
+    userDataDir: app.getPath('userData'),
+    acquireMcp: () => mcp.acquireBuiltin(),
+    activity,
+    gate: approvalGate,
+    onEvent: () => undefined
+  })
+  app.on('will-quit', () => {
+    agentService.dispose()
+    void mcp.stop()
+  })
 
   const automaticUpdateSupported = isAutomaticUpdateSupported({
     isPackaged: app.isPackaged,
