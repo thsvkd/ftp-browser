@@ -25,6 +25,7 @@ import { endChatWhenWindowCloses, registerAgentChatHandlers } from './ipc/agentC
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
 import { createApprovalGate, dbSettings } from './mcp/approvalGate'
 import { createUiContextStore } from './mcp/uiContext'
+import { isWebUrl } from './utils/webUrl'
 import { createJobTracker } from './mcp/jobTracker'
 import { createAgentActivity } from './mcp/agentActivity'
 import { createThumbnailPreviewer } from './mcp/thumbnailPreviews'
@@ -89,7 +90,7 @@ function createWindow(): BrowserWindow {
   }
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (isWebUrl(details.url)) shell.openExternal(details.url)
     return { action: 'deny' }
   })
 
