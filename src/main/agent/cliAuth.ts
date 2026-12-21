@@ -1,4 +1,5 @@
 import { spawn } from 'child_process'
+import { StringDecoder } from 'string_decoder'
 import { agentEnv } from './agentEnv'
 
 export interface RunResult {
@@ -17,36 +18,69 @@ const STATUS_TIMEOUT_MS = 15_000
 // 브라우저에서 로그인을 끝낼 시간을 준다
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 
+const MAX_CAPTURE = 65_536
+// 로그인 안내(주소, 기기 코드)는 짧다. 넘치는 출력은 창에 보내지 않는다.
+const MAX_LINE = 500
+const MAX_LINES = 200
+// CSI(색, `\x1b[2K` 등)와 OSC(하이퍼링크 `\x1b]8;;…`)는 통째로, `\r`도 지운다
+// eslint-disable-next-line no-control-regex
+const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\))|\r/g
+
+/** 한 스트림의 출력을 문자로 풀어(멀티바이트가 청크에 걸쳐도 안전) 64KB까지 모으고, 개행에서만 줄을 내보낸다. */
+function lineSink(
+  budget: { lines: number },
+  onLine?: (line: string) => void
+): { write(d: Buffer): void; end(): void; text(): string } {
+  const decoder = new StringDecoder('utf8')
+  let text = ''
+  let partial = ''
+  const emit = (raw: string): void => {
+    const line = raw.replace(ESCAPES, '').trim().slice(0, MAX_LINE)
+    if (!line || budget.lines >= MAX_LINES) return
+    budget.lines++
+    try {
+      onLine?.(line)
+    } catch {
+      // 구독자의 오류가 앱을 죽이지 않게 한다
+    }
+  }
+  const feed = (s: string): void => {
+    text += s.slice(0, MAX_CAPTURE - text.length)
+    const lines = (partial + s).split('\n')
+    // 개행이 오지 않는 출력이 메모리를 채우지 않게 이스케이프가 들어갈 여유만 남기고 자른다
+    partial = (lines.pop() ?? '').slice(0, 4 * MAX_LINE)
+    lines.forEach(emit)
+  }
+  return {
+    write: (d) => feed(decoder.write(d)),
+    end() {
+      feed(decoder.end())
+      emit(partial)
+      partial = ''
+    },
+    text: () => text
+  }
+}
+
 /** 자식 프로세스를 돌려 종료 코드와 stdout, stderr(각 64KB까지)를 돌려준다. 시간이 넘으면 죽인다. */
 export const spawnRun: Run = (file, args, opts) =>
   new Promise((resolve) => {
-    let stdout = ''
-    let stderr = ''
-    // shortcut: 한 덩어리 안의 줄만 나눈다(줄이 두 덩어리에 걸치면 잘려 나간다). 로그인 안내는 짧아 한 번에 온다.
-    const emit = (d: Buffer): void => {
-      for (const line of d.toString('utf-8').split(/\r?\n/)) {
-        // eslint-disable-next-line no-control-regex
-        const plain = line.replace(/\u001b\[[0-9;]*m/g, '').trim()
-        if (plain) opts?.onLine?.(plain)
-      }
-    }
+    const budget = { lines: 0 }
+    const out = lineSink(budget, opts?.onLine)
+    const err = lineSink(budget, opts?.onLine)
     const child = spawn(file, args, {
       env: agentEnv(process.env, opts?.env),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     })
     const timer = setTimeout(() => child.kill(), opts?.timeoutMs ?? STATUS_TIMEOUT_MS)
-    child.stdout.on('data', (d: Buffer) => {
-      emit(d)
-      if (stdout.length < 65_536) stdout += d.toString('utf-8')
-    })
-    child.stderr.on('data', (d: Buffer) => {
-      emit(d)
-      if (stderr.length < 65_536) stderr += d.toString('utf-8')
-    })
+    child.stdout.on('data', out.write)
+    child.stderr.on('data', err.write)
     const done = (code: number | null): void => {
       clearTimeout(timer)
-      resolve({ code, stdout, stderr })
+      out.end()
+      err.end()
+      resolve({ code, stdout: out.text(), stderr: err.text() })
     }
     child.on('error', () => done(null))
     child.on('close', done)

@@ -170,6 +170,91 @@ describe('login output lines', () => {
     expect(lines).toEqual(['Open https://auth.example/device', 'Code: AB-12'])
   })
 
+  const run = async (
+    feed: (child: {
+      stdout: EventEmitter
+      stderr: EventEmitter
+      emit: EventEmitter['emit']
+    }) => void,
+    onLine: (l: string) => void
+  ): Promise<RunResult> => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn()
+    })
+    vi.mocked(spawn).mockImplementationOnce(() => child as unknown as ChildProcess)
+    const done = spawnRun('/bin/codex', ['login'], { onLine })
+    feed(child)
+    child.emit('close', 0)
+    return done
+  }
+
+  // covers: Test-1557
+  it('joins a URL or multibyte character split across chunks and flushes the last line on exit', async () => {
+    const lines: string[] = []
+    const bytes = Buffer.from('인증 https://auth.example/device?code=AB-12\n끝')
+    const cut = bytes.indexOf('https') - 2 // 한글 한 글자의 중간
+    const res = await run(
+      (c) => {
+        c.stdout.emit('data', bytes.subarray(0, cut))
+        c.stdout.emit('data', bytes.subarray(cut, cut + 20))
+        c.stdout.emit('data', bytes.subarray(cut + 20))
+      },
+      (l) => lines.push(l)
+    )
+    expect(lines).toEqual(['인증 https://auth.example/device?code=AB-12', '끝'])
+    expect(res.stdout).toBe('인증 https://auth.example/device?code=AB-12\n끝')
+  })
+
+  // covers: Test-1558
+  it('keeps a throwing subscriber from crashing the app', async () => {
+    const lines: string[] = []
+    const res = await run(
+      (c) => c.stdout.emit('data', Buffer.from('a\nb\n')),
+      (l) => {
+        lines.push(l)
+        throw new Error('window gone')
+      }
+    )
+    expect(lines).toEqual(['a', 'b'])
+    expect(res.code).toBe(0)
+  })
+
+  // covers: Test-1559
+  it('caps the line length, the line count and the captured output', async () => {
+    const lines: string[] = []
+    const res = await run(
+      (c) => {
+        c.stdout.emit('data', Buffer.from('x'.repeat(2000) + '\n'))
+        for (let i = 0; i < 300; i++) c.stderr.emit('data', Buffer.from(`l${i}\n`))
+        c.stdout.emit('data', Buffer.alloc(100_000, 'y'))
+        c.stdout.emit('data', Buffer.alloc(100_000, 'z'))
+      },
+      (l) => lines.push(l)
+    )
+    expect(lines[0]).toHaveLength(500)
+    expect(lines).toHaveLength(200)
+    expect(res.stdout.length).toBe(65_536)
+    expect(res.stderr?.length).toBeLessThanOrEqual(65_536)
+  })
+
+  // covers: Test-1560
+  it('drops every escape sequence and carriage return from a line', async () => {
+    const lines: string[] = []
+    await run(
+      (c) =>
+        c.stdout.emit(
+          'data',
+          Buffer.from(
+            '\u001b[2K\u001b]8;;https://x.example\u001b\\Open\u001b]8;;\u001b\\ \u001b[1;94mn\row\u001b[0m\r\n'
+          )
+        ),
+      (l) => lines.push(l)
+    )
+    expect(lines).toEqual(['Open now'])
+  })
+
   // covers: Test-1553
   it('hands the line callback to the login run of both CLIs', async () => {
     const { auth, calls } = harness([])
