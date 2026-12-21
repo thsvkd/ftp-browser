@@ -90,7 +90,9 @@ export async function createLocalDirectory(guard: LocalGuard, dir: string): Prom
 export async function renameLocal(guard: LocalGuard, from: string, to: string): Promise<void> {
   const source = (await guard.check(from, 'source')).full
   const target = (await guard.check(to, 'dest')).full
-  await mustExist(source)
+  if ((await mustExist(source)).isSymbolicLink()) {
+    throw new AgentError('INVALID_PATH', `${from} is a symbolic link: move the real file instead.`)
+  }
   await mustBeFree(target, 'rename')
   await rename(source, target)
 }
@@ -165,7 +167,7 @@ export async function readLocalText(
   file: string
 ): Promise<{ text: string; size: number; truncated: boolean }> {
   // 읽은 내용은 모델로 나간다: 비밀 이름과 링크는 내보내는 원본과 같이 거절한다
-  const { full } = await guard.check(file, 'export')
+  const { full } = await guard.check(file, 'read')
   await mustExist(full)
   // O_NONBLOCK: FIFO를 읽기로 여는 open은 쓰는 쪽이 올 때까지 영원히 막혀 스레드를 잡는다. 종류는 연 핸들로 확인한다.
   const handle = await open(full, constants.O_RDONLY | constants.O_NONBLOCK)

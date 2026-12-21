@@ -18,8 +18,6 @@ import type { LocalFileSystem } from '../local/LocalFileSystem'
 import type { OperationManager } from '../operation/OperationManager'
 import type { TransferHub } from '../transfer/TransferHub'
 import type { TransferQueue } from '../transfer/TransferQueue'
-import { ErrorCode } from '@shared/types/ipc'
-import { classifyError } from '../utils/errorClassifier'
 import { peekSession, targetSession } from './agentTarget'
 import type { LocalGuard } from './localPolicy'
 import {
@@ -245,10 +243,13 @@ export async function createDirectory(
  * 같은 폴더에 `path`와 이름이 같은 항목이 있는가(위험도 분류용). 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은
  * 서버는 이름의 대소문자를 가리지 않아 RNTO·STOR이 다른 철자의 파일을 덮어쓴다. 더 높게 분류할 뿐 실행을 막지 않는다.
  */
+/** 서버가 같은 이름으로 볼 수 있는 철자끼리 맞춘다: 대소문자와 유니코드 정규형(macOS의 NFD)을 가리지 않는다 */
+const fold = (name: string): string => name.normalize('NFC').toLowerCase()
+
 async function nameTaken(lister: Pick<PlanDeps, 'list'>, path: string): Promise<boolean> {
-  const name = posix.basename(path).toLowerCase()
+  const name = fold(posix.basename(path))
   const { entries } = await lister.list(posix.dirname(path))
-  return entries.some((e) => e.name.toLowerCase() === name)
+  return entries.some((e) => fold(e.name) === name)
 }
 
 /** 많은 서버가 RNTO로 대상을 덮어쓴다. RNFR을 보내기 전에 대상이 없는지 확인한다(K4). */
@@ -428,6 +429,20 @@ function relayEnds(
 }
 
 /**
+ * 목록 오류가 "그 폴더가 없다"는 뜻인가. 550이면서 부모 목록에도 그 이름이 없을 때만 그렇다(550은 권한 거부에도 쓰이고,
+ * 서버는 없는 폴더에 `FTP_NOT_FOUND`를 따로 주지 않는다). 부모를 읽지 못하면 알 수 없으므로 없다고 보지 않는다.
+ */
+async function isMissingFolder(
+  lister: Pick<PlanDeps, 'list'>,
+  dir: string,
+  err: unknown
+): Promise<boolean> {
+  if ((err as { code?: unknown }).code !== 550 || dir === '/') return false
+  const parent = await lister.list(posix.dirname(dir)).catch(() => undefined)
+  return parent !== undefined && !parent.entries.some((e) => e.name === posix.basename(dir))
+}
+
+/**
  * 계획한 새 항목 중 대소문자만 다른 이름이 받는 폴더에 이미 있는 것이 있는가. IIS 같은 서버는 이름의 대소문자를
  * 가리지 않아 그 STOR이 있던 파일을 덮어쓴다(위험도 분류용: 실행의 충돌 검사는 정확한 이름만 본다). 폴더마다
  * 목록을 한 번만 읽는다. 없는 폴더는 비어 있는 것으로 보지만 다른 목록 오류는 던진다(낮은 단계로 물러서지 않는다).
@@ -439,15 +454,15 @@ async function collidesIgnoringCase(
   const byDir = new Map<string, string[]>()
   for (const { remotePath } of items) {
     const dir = posix.dirname(remotePath)
-    byDir.set(dir, [...(byDir.get(dir) ?? []), posix.basename(remotePath).toLowerCase()])
+    byDir.set(dir, [...(byDir.get(dir) ?? []), fold(posix.basename(remotePath))])
   }
   for (const [dir, names] of byDir) {
     // 아직 없는 폴더만 빈 것으로 본다. 목록을 읽지 못한 것은 비어 있다는 뜻이 아니므로 오류를 그대로 던진다.
-    const { entries } = await lister.list(dir).catch((err: unknown) => {
-      if (classifyError(err).code === ErrorCode.FTP_NOT_FOUND) return { entries: [] }
+    const { entries } = await lister.list(dir).catch(async (err: unknown) => {
+      if (await isMissingFolder(lister, dir, err)) return { entries: [] }
       throw err
     })
-    const have = new Set(entries.map((e) => e.name.toLowerCase()))
+    const have = new Set(entries.map((e) => fold(e.name)))
     if (names.some((name) => have.has(name))) return true
   }
   return false

@@ -198,10 +198,14 @@ const localPath = z
 
 /** 내장 에이전트의 로컬 경로 정책: 허용 폴더는 호출 시점에 읽는다(사용자가 탭을 옮기면 바뀐다). */
 const guardOf = (deps: McpToolDeps): LocalGuard =>
-  localGuard(deps.protectedPaths, () => {
-    const ui = deps.uiContext?.get()?.active
-    return [...(deps.allowedRoots?.() ?? []), ...(ui?.kind === 'local' ? [ui.path] : [])]
-  })
+  localGuard(
+    deps.protectedPaths,
+    () => deps.allowedRoots?.() ?? [],
+    () => {
+      const ui = deps.uiContext?.get()?.active
+      return ui?.kind === 'local' ? [ui.path] : []
+    }
+  )
 
 /** 호출당 경로 100개 상한(K4) */
 const pathList = <T extends z.ZodType>(item: T, max = 100): z.ZodArray<T> =>
@@ -552,7 +556,7 @@ const TOOLS = [
       server: targetServer
     }),
     async run({ remotePaths, localDir, server }, deps) {
-      // 내장 에이전트는 허용 폴더에만 받고, 받을 파일마다 구역(홈의 점 폴더, `.git` …)이 아닌지 본다. 원격 이름은 믿지 않는다.
+      // 내장 에이전트는 허용 폴더에만 받고, 받을 파일마다 링크를 푼 실제 위치가 허용 폴더 안인지 본다. 원격 이름은 믿지 않는다.
       const guard = deps.audience === 'builtin' ? guardOf(deps) : undefined
       await guard?.check(localDir, 'dest')
       const started = await ops.download(
@@ -560,15 +564,7 @@ const TOOLS = [
         remotePaths,
         localDir,
         server,
-        guard &&
-          (async (p) => {
-            if (await guard.destZone(p)) {
-              throw new ops.AgentError(
-                'FORBIDDEN',
-                `Refusing to download: ${p} would be written in a protected location (a hidden config folder or a .git folder). Ask the user to do this in the file manager.`
-              )
-            }
-          })
+        guard && (async (p) => void (await guard.check(p, 'dest')))
       )
       deps.track?.(started.ids)
       return transferResult(deps, started)

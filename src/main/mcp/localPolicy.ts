@@ -9,10 +9,11 @@ import { AgentError, type AgentDeps } from './agentOps'
  */
 
 /**
- * `plain`: 구역만 본다(목록). `export`: 내용이 기기 밖으로 나갈 원본(비밀 이름과 링크 거절). `source`: 옮기거나 지울
- * 원본(홈과 그 위 폴더 거절, 허용 폴더 안에서만). `dest`: 새로 쓸 곳(허용 폴더 안에서만, `.git` 안 거절).
+ * `plain`: 구역만 본다(목록). `export`: 내용이 기기 밖으로 나갈 원본(비밀 이름과 링크 거절). `read`: 내용이 모델로
+ * 나갈 파일(`export`에 더해 허용 폴더 안에서만). `source`: 옮기거나 지울 원본(홈과 그 위 폴더 거절, 허용 폴더
+ * 안에서만). `dest`: 새로 쓸 곳(허용 폴더 안에서만, `.git` 안 거절).
  */
-export type GuardMode = 'plain' | 'export' | 'source' | 'dest'
+export type GuardMode = 'plain' | 'export' | 'read' | 'source' | 'dest'
 
 export interface LocalGuard {
   /** 허용되면 정리한 경로(`full`)와 링크를 푼 실제 위치(`real`)를 돌려준다. 아니면 FORBIDDEN·INVALID_PATH를 던진다. */
@@ -71,14 +72,35 @@ const SYSTEM_ZONES = (
         '/bin',
         '/sbin',
         '/var',
-        '/private/var'
+        '/private/var',
+        // macOS의 /tmp는 /private/tmp로 풀린다: 다른 프로그램이 두는 파일이 있다
+        ...(process.platform === 'darwin' ? ['/tmp', '/private/tmp'] : [])
       ]
 )
   .filter((p): p is string => !!p)
   .map((p) => norm(path.resolve(p)))
 
-/** 이름만으로 비밀로 보는 파일: 환경 파일, 셸 기록, 개인 키·인증서 */
-const SECRET_NAME = /^\.env|_history$|^id_|\.(?:pem|key|p12)$/i
+/** 이름만으로 비밀로 보는 파일(소문자로 비교): 환경 파일, 자격 증명 설정, 셸 기록, 개인 키·인증서·금고·상태 파일 */
+const SECRET_NAME =
+  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|tfstate)$/
+
+/** Time Machine 백업 폴더: 다른 사용자의 파일이 그대로 들어 있다 */
+const BACKUP = /(?:^|[\\/])(?:backups\.backupdb|\.timemachine|\.mobilebackups)(?:[\\/]|$)/
+
+/**
+ * 경로의 구성요소 중 비밀로 보는 것이 있는가. 켈빈 기호(U+212A)처럼 소문자로 바꾸면 ASCII가 되는 철자까지 잡도록
+ * NFC와 소문자로 맞춰 본다. 폴더 이름이 비밀이면 그 아래 이름이 평범해도 비밀이다. `.git/config`(URL에 토큰이 들어
+ * 간다)와 `.docker/config.json`도 비밀이다.
+ */
+const secretIn = (p: string): boolean => {
+  const parts = p.normalize('NFC').toLowerCase().split(/[\\/]/).filter(Boolean)
+  return parts.some(
+    (s, i) =>
+      SECRET_NAME.test(s) ||
+      (s === '.git' && parts[i + 1] === 'config') ||
+      (s === '.docker' && parts[i + 1] === 'config.json')
+  )
+}
 
 const NEXT = 'Ask the user to do this in the file manager.'
 
@@ -157,7 +179,7 @@ async function loadContext(extra: string[]): Promise<Context> {
 
 /** 이 실제 위치(`norm` 거친 값)가 구역 안인가 */
 function inZone(real: string, c: Context): boolean {
-  if (ROOT_DOT.test(real) || OTHER_HOME.test(real)) return true
+  if (ROOT_DOT.test(real) || OTHER_HOME.test(real) || BACKUP.test(real)) return true
   for (const home of c.homes) {
     if (real === home || !inside(real, home)) continue
     const first = real.slice(home.length).split(path.sep).find(Boolean) ?? ''
@@ -184,17 +206,32 @@ const holdsProtected = (real: string, c: Context): boolean =>
   c.homes.some((h) => inside(h, real)) ||
   c.extras.some((e) => inside(e, real))
 
+/** 홈 아래이거나 외장 볼륨(macOS `/Volumes`, Linux `/mnt`·`/media`·`/run/media`)인가. Windows는 시스템 구역만 아니면 된다. */
+const onUserVolume = (real: string, c: Context): boolean =>
+  process.platform === 'win32' ||
+  c.homes.some((h) => real !== h && inside(real, h)) ||
+  ['/volumes/', '/mnt/', '/media/', '/run/media/'].some((v) => real.startsWith(v))
+
 /**
  * `allowedRoots`는 에이전트가 바꿔도 되는 폴더(문서·다운로드 …, 사용자가 연 폴더)다. 쓰기 계열(`source`·`dest`)은 이
  * 안에서만 된다. 홈이거나 홈의 상위인 폴더, 구역 안의 폴더는 걸러 낸다. 읽기 계열은 구역 목록만 본다.
  */
-export function localGuard(extra: string[] = [], allowedRoots?: () => string[]): LocalGuard {
+export function localGuard(
+  extra: string[] = [],
+  allowedRoots?: () => string[],
+  /** 사용자가 탭에서 연 로컬 폴더: 홈 아래나 외장 볼륨일 때만 허용 폴더가 된다(`/opt/homebrew`, `/Applications`는 아니다) */
+  tabRoots?: () => string[]
+): LocalGuard {
   let loaded: Promise<Context> | undefined
   const context = (): Promise<Context> => (loaded ??= loadContext(extra))
-  const roots = async (c: Context): Promise<string[]> =>
-    (await Promise.all((allowedRoots?.() ?? []).map(realNorm))).filter(
-      (r) => !holdsProtected(r, c) && !inZone(r, c)
+  const roots = async (c: Context): Promise<string[]> => {
+    const usable = (r: string): boolean => !holdsProtected(r, c) && !inZone(r, c)
+    const fixed = (await Promise.all((allowedRoots?.() ?? []).map(realNorm))).filter(usable)
+    const tabs = (await Promise.all((tabRoots?.() ?? []).map(realNorm))).filter(
+      (r) => usable(r) && onUserVolume(r, c)
     )
+    return [...fixed, ...tabs]
+  }
 
   return {
     async check(p, mode) {
@@ -205,11 +242,18 @@ export function localGuard(extra: string[] = [], allowedRoots?: () => string[]):
         throw new AgentError('FORBIDDEN', `${p} is in a protected location. ${NEXT}`)
       }
       // 원본은 링크 자체를 본다: 링크를 옮기거나 지워도 가리키는 곳은 그대로다
-      const real = await realOf(p, mode !== 'source')
+      const real = await realOf(p, mode !== 'source').catch((err: unknown) => {
+        // 구역 안의 링크 순환(ELOOP) 같은 오류가 그 존재를 알리지 않게, 적힌 그대로의 경로가 구역이면 먼저 거절한다
+        if (inZone(norm(full), c)) {
+          throw new AgentError('FORBIDDEN', `${p} is in a protected location. ${NEXT}`)
+        }
+        throw err
+      })
       const key = norm(real)
+      const out = mode === 'export' || mode === 'read'
       const st = await lstat(full, { bigint: true }).catch(() => undefined)
       if (
-        (mode === 'source' || mode === 'export') &&
+        (mode === 'source' || out) &&
         (holdsProtected(key, c) || (st && c.ids.has(`${st.dev}:${st.ino}`)))
       ) {
         throw new AgentError(
@@ -225,21 +269,24 @@ export function localGuard(extra: string[] = [], allowedRoots?: () => string[]):
       if (mode === 'source' && st?.isSymbolicLink() && inZone(norm(await realOf(p, true)), c)) {
         throw forbidden('is a link into a protected location.')
       }
-      if ((mode === 'export' || mode === 'source') && SECRET_NAME.test(path.basename(full))) {
+      // 적은 경로와 디스크에 저장된 실제 경로 모두에서 모든 구성요소를 본다
+      if ((out || mode === 'source') && (secretIn(full) || secretIn(real))) {
         throw forbidden('has a secret-looking name.')
       }
       // 링크 원본은 거절한다: 정책이 본 위치와 계획이 따라가는 위치가 달라진다
-      if (mode === 'export' && st?.isSymbolicLink()) {
+      if (out && st?.isSymbolicLink()) {
         throw new AgentError('INVALID_PATH', `${p} is a symbolic link: use the real path.`)
       }
-      if (mode === 'source' || mode === 'dest') {
-        if (key.split(path.sep).includes('.git')) throw forbidden('is inside a .git folder.')
+      if (mode !== 'plain' && mode !== 'export') {
+        if (mode !== 'read' && key.split(path.sep).includes('.git')) {
+          throw forbidden('is inside a .git folder.')
+        }
         // 원본은 허용 폴더 자체를 지우거나 옮기지 못하고 그 안의 것만 만진다
         const ok = (await roots(c)).some((r) => inside(key, r) && !(mode === 'source' && key === r))
         if (!ok) {
           throw new AgentError(
             'FORBIDDEN',
-            `${p} is outside the folders you may change. Ask the user to open the folder in the app or add it in the settings.`
+            `${p} is outside the folders you may ${mode === 'read' ? 'read' : 'change'}. Ask the user to open the folder in the app or add it in the settings.`
           )
         }
       }
@@ -251,11 +298,10 @@ export function localGuard(extra: string[] = [], allowedRoots?: () => string[]):
     async skipReason(entry, root) {
       const st = await lstat(entry).catch(() => undefined)
       if (st?.isSymbolicLink()) return 'symlink'
-      const parts = root ? path.relative(root, entry).split(path.sep) : [path.basename(entry)]
-      if (parts.some((s) => SECRET_NAME.test(s))) return 'protected: secret-looking name'
-      return inZone(norm(await realOf(entry, false)), await context())
-        ? 'protected location'
-        : undefined
+      const rel = root ? path.relative(root, entry) : path.basename(entry)
+      const real = await realOf(entry, false)
+      if (secretIn(rel) || secretIn(path.basename(real))) return 'protected: secret-looking name'
+      return inZone(norm(real), await context()) ? 'protected location' : undefined
     },
     async destZone(p) {
       const key = norm(path.resolve(p))
@@ -297,7 +343,7 @@ const LOCAL_ARGS: Record<string, Array<[string, GuardMode]>> = {
     ['to', 'dest']
   ],
   local_delete: [['paths', 'source']],
-  local_read_text_file: [['path', 'export']],
+  local_read_text_file: [['path', 'read']],
   upload: [['localPaths', 'export']],
   download: [['localDir', 'dest']]
 }

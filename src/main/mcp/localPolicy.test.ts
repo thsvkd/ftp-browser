@@ -138,9 +138,9 @@ describe('default-deny zones for local paths', () => {
     await put(inHome('.ssh', 'id'), 'secret')
     await fs.symlink(inHome('.ssh', 'id'), at('innocent.txt'))
     forbidden(await call(client, 'local_read_text_file', { path: at('innocent.txt') }))
-    await put(inHome('Documents', 'ok.txt'), 'fine')
+    await put(at('ok.txt'), 'fine')
     expect(
-      dataOf(await call(client, 'local_read_text_file', { path: inHome('Documents', 'ok.txt') }))
+      dataOf(await call(client, 'local_read_text_file', { path: at('ok.txt') }))
     ).toMatchObject({ text: 'fine' })
   })
 })
@@ -316,6 +316,15 @@ describe('delete and read hardening', () => {
     expect(await exists(at('x', 'A'))).toBe(false)
   })
 
+  it('merges two spellings of the same folder into one delete', async () => {
+    // covers: Test-1445
+    await put(at('x', 'A', 'b'), 'b')
+    if (!(await exists(at('x', 'a')))) return
+    const result = await call(client, 'local_delete', { paths: [at('x', 'A'), at('x', 'a')] })
+    expect(dataOf(result)).toEqual({ deleted: 1 })
+    expect(await exists(at('x', 'A'))).toBe(false)
+  })
+
   it.runIf(process.platform !== 'win32')(
     'does not hang on a FIFO and says it is not a file',
     async () => {
@@ -468,7 +477,7 @@ describe('round 3: aliases, planned destinations, links and write roots', () => 
 
   it('changes nothing outside the allowed folders and follows the folder open in the app', async () => {
     // covers: Test-1453
-    const outside = path.join(tmp, 'outside')
+    const outside = inHome('opened-in-tab')
     await put(path.join(outside, 'a.txt'), 'a')
     await put(at('mine.txt'), 'm')
 
@@ -541,7 +550,8 @@ describe('round 3: aliases, planned destinations, links and write roots', () => 
     forbidden(await call(client, 'local_delete', { paths: [at('repo', '.git', 'config')] }))
     forbidden(await call(client, 'local_create_directory', { path: at('repo', '.git', 'x') }))
     forbidden(await call(client, 'local_rename', { from: at('repo', '.git'), to: at('moved') }))
-    const read = await call(client, 'local_read_text_file', { path: at('repo', '.git', 'config') })
+    await put(at('repo', '.git', 'HEAD'), 'ref: refs/heads/main')
+    const read = await call(client, 'local_read_text_file', { path: at('repo', '.git', 'HEAD') })
     expect(read.isError, textOf(read)).toBeFalsy()
   })
 
@@ -559,17 +569,28 @@ describe('round 3: aliases, planned destinations, links and write roots', () => 
     }
   })
 
-  it('does not rate a call lower when the folder listing fails for another reason than a missing folder', async () => {
+  it('does not rate a call lower when the listing of the receiving folder fails for another reason than a missing folder', async () => {
     // covers: Test-1457
-    await put(at('a.txt'), 'a')
+    await put(at('proj', 'a.txt'), 'a')
     h.remote.addDir('/d')
-    expect(
-      await classifyToolCall('upload', { localPaths: [at('a.txt')], remoteDir: '/d' }, h.deps)
-    ).toBe('upload')
-    h.remote.list.mockRejectedValue(new Error('ECONNRESET'))
-    await expect(
-      classifyToolCall('upload', { localPaths: [at('a.txt')], remoteDir: '/d' }, h.deps)
-    ).rejects.toBeTruthy()
+    const rate = (): Promise<string> =>
+      classifyToolCall('upload', { localPaths: [at('proj')], remoteDir: '/d' }, h.deps)
+    expect(await rate()).toBe('upload')
+    // 올릴 폴더 `proj`의 목록만 실패한다: 계획은 `/d`만 읽고, 충돌 확인이 `/d/proj`를 읽다 실패한다
+    const list = h.remote.list.getMockImplementation()!
+    h.remote.list.mockImplementation(async (dir: string) => {
+      if (dir === '/d/proj') throw new Error('ECONNRESET')
+      return list(dir)
+    })
+    await expect(rate()).rejects.toThrow('ECONNRESET')
+    // 폴더가 있는데 목록이 550(권한 거부)이면 낮은 단계로 물러서지 않는다
+    h.remote.list.mockImplementation(list)
+    h.remote.addDir('/d/proj')
+    h.remote.list.mockImplementation(async (dir: string) => {
+      if (dir === '/d/proj') throw Object.assign(new Error('550 denied'), { code: 550 })
+      return list(dir)
+    })
+    await expect(rate()).rejects.toThrow('550 denied')
   })
 
   it('does not retry a failed job whose local path the policy refuses', async () => {
@@ -622,4 +643,192 @@ describe('round 3: aliases, planned destinations, links and write roots', () => 
       )
     }
   )
+})
+
+describe('round 5: secrets, links, read roots and tab roots', () => {
+  const asBuiltin = async (
+    overrides: Parameters<typeof createHarness>[0]
+  ): Promise<{ client: Client; close: () => Promise<void> }> => {
+    const extra = createHarness({
+      audience: 'builtin',
+      localFs: new LocalFileSystem(),
+      ...overrides
+    })
+    const extraClient = await connectClient(extra.deps)
+    return {
+      client: extraClient,
+      close: async () => {
+        await extraClient.close()
+        extra.db.close()
+      }
+    }
+  }
+
+  it('refuses credential files by name, the on-disk spelling and every folder of the path', async () => {
+    // covers: Test-1461
+    const names = [
+      '.npmrc',
+      '.netrc',
+      '.pypirc',
+      '.pgpass',
+      'a.pfx',
+      'b.ppk',
+      'c.kdbx',
+      'd.tfstate'
+    ]
+    for (const name of names) {
+      await put(at(name), 'secret')
+      forbidden(await call(client, 'local_read_text_file', { path: at(name) }))
+    }
+    await put(at('repo', '.git', 'config'), 'url = https://user:token@host/x.git')
+    await put(at('repo', '.docker', 'config.json'), '{"auths":{}}')
+    forbidden(await call(client, 'local_read_text_file', { path: at('repo', '.git', 'config') }))
+    forbidden(
+      await call(client, 'local_read_text_file', { path: at('repo', '.docker', 'config.json') })
+    )
+    // 폴더 이름이 비밀 이름이면 그 안의 평범한 이름도 거절한다
+    await put(at('.env-backup', 'token.txt'), 'secret')
+    forbidden(await call(client, 'local_read_text_file', { path: at('.env-backup', 'token.txt') }))
+    forbidden(
+      await call(client, 'local_copy', { from: at('.env-backup', 'token.txt'), to: at('x') })
+    )
+    forbidden(
+      await call(client, 'local_rename', { from: at('.env-backup', 'token.txt'), to: at('y') })
+    )
+    // 켈빈 기호(U+212A)는 소문자로 k라서, 대소문자를 가리는 디스크에서는 `.key`와 같은 이름이다
+    await put(at('cert.Key'), 'secret')
+    forbidden(await call(client, 'local_read_text_file', { path: at('cert.Key') }))
+    expect(await exists(at('x'))).toBe(false)
+    expect(await exists(at('y'))).toBe(false)
+  })
+
+  it('reads only inside the allowed folders and refuses temp and backup places on macOS', async () => {
+    // covers: Test-1461
+    const outside = path.join(tmp, 'outside')
+    await put(path.join(outside, 'a.txt'), 'a')
+    await put(at('in.txt'), 'in')
+    const text = forbidden(
+      await call(client, 'local_read_text_file', { path: path.join(outside, 'a.txt') })
+    )
+    expect(text).toMatch(/outside the folders/)
+    expect(textOf(await call(client, 'local_read_text_file', { path: at('in.txt') }))).toContain(
+      'in'
+    )
+    // 목록은 구역만 거절한다
+    const listed = await call(client, 'local_list_directory', { path: outside })
+    expect(listed.isError, textOf(listed)).toBeFalsy()
+    if (process.platform === 'darwin') {
+      forbidden(await call(client, 'local_read_text_file', { path: '/private/tmp/x.txt' }))
+      forbidden(await call(client, 'local_list_directory', { path: '/tmp' }))
+      forbidden(
+        await call(client, 'local_list_directory', {
+          path: '/Volumes/Backup/Backups.backupdb/mac/Latest'
+        })
+      )
+    }
+  })
+
+  it('answers FORBIDDEN, not a link-loop error, for a looping link inside a protected folder', async () => {
+    // covers: Test-1462
+    await fs.mkdir(inHome('.ssh'), { recursive: true })
+    await fs.symlink(inHome('.ssh', 'loop'), inHome('.ssh', 'loop'))
+    const text = forbidden(
+      await call(client, 'local_read_text_file', { path: inHome('.ssh', 'loop') })
+    )
+    expect(text).not.toMatch(/ELOOP/)
+  })
+
+  it('writes a download only through real folders: no planned path leaves the folder through a link', async () => {
+    // covers: Test-1463
+    await put(inHome('.ssh', 'old'), 'x')
+    await fs.mkdir(at('proj'), { recursive: true })
+    await fs.symlink(inHome('.ssh'), at('proj', 'sub'))
+    h.remote
+      .addDir('/r')
+      .addDir('/r/sub')
+      .addFile('/r/sub/authorized_keys', 3)
+      .addFile('/r/ok.txt', 3)
+    const done = dataOf<{ skipped: Array<{ path: string; reason: string }> }>(
+      await call(client, 'download', { remotePaths: ['/r/sub', '/r/ok.txt'], localDir: at('proj') })
+    )
+    const queued = h.queue.enqueueBatch.mock.calls
+      .flatMap(([, items]) => items)
+      .map((i: { localPath: string }) => i.localPath)
+    expect(queued).toEqual([at('proj', 'ok.txt')])
+    expect(done.skipped).toEqual([expect.objectContaining({ path: '/r/sub' })])
+    expect(await exists(inHome('.ssh', 'authorized_keys'))).toBe(false)
+  })
+
+  it('refuses a download into a folder outside the allowed folders that is not a protected zone', async () => {
+    // covers: Test-1463
+    const outside = path.join(tmp, 'outside')
+    await fs.mkdir(outside)
+    h.remote.addDir('/r').addFile('/r/a.txt', 3)
+    const text = forbidden(
+      await call(client, 'download', { remotePaths: ['/r'], localDir: outside })
+    )
+    expect(text).toMatch(/outside the folders/)
+    expect(h.queue.enqueueBatch).not.toHaveBeenCalled()
+    // 받을 것이 하나도 없어도(모두 이미 있어 건너뜀) 받을 폴더 자체를 먼저 거절한다
+    await put(path.join(outside, 'a.txt'), 'old')
+    forbidden(await call(client, 'download', { remotePaths: ['/r/a.txt'], localDir: outside }))
+  })
+
+  it('only takes a tab folder under the home folder as a place to change, and refuses links as rename sources', async () => {
+    // covers: Test-1464
+    const elsewhere = path.join(tmp, 'elsewhere')
+    await put(path.join(elsewhere, 'a.txt'), 'a')
+    const store = createUiContextStore()
+    store.set({ active: { kind: 'local', path: elsewhere }, selection: [] })
+    const tab = await asBuiltin({ uiContext: store })
+    forbidden(await call(tab.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
+    expect(await exists(path.join(elsewhere, 'a.txt'))).toBe(true)
+    await tab.close()
+
+    await put(at('real.txt'), 'r')
+    await fs.symlink(at('real.txt'), at('lnk'))
+    forbidden(await call(client, 'local_rename', { from: at('lnk'), to: at('moved') }))
+    expect(await exists(at('moved'))).toBe(false)
+    expect(await exists(at('lnk'))).toBe(true)
+  })
+
+  it('rates a name that differs from a remote one only in letter case or Unicode form as overwrite', async () => {
+    // covers: Test-1465
+    h.remote.addDir('/dest').addFile('/dest/Éclair.txt'.normalize('NFD'))
+    await put(at('éCLAIR.txt'.normalize('NFC')), 'e')
+    expect(
+      await classifyToolCall(
+        'upload',
+        { localPaths: [at('éCLAIR.txt'.normalize('NFC'))], remoteDir: '/dest' },
+        h.deps
+      )
+    ).toBe('overwrite')
+  })
+
+  it('refuses a file in a secret-named folder when named directly and skips the folder in an upload', async () => {
+    // covers: Test-1461
+    h.remote.addDir('/dest')
+    await put(at('proj', '.env-backup', 'notes.txt'), 'n')
+    await put(at('proj', 'a.txt'), 'a')
+    forbidden(
+      await call(client, 'upload', {
+        localPaths: [at('proj', '.env-backup', 'notes.txt')],
+        remoteDir: '/dest'
+      })
+    )
+    const result = dataOf<{ files: number; skipped: Array<{ path: string }> }>(
+      await call(client, 'upload', { localPaths: [at('proj')], remoteDir: '/dest' })
+    )
+    expect(result.files).toBe(1)
+    expect(result.skipped.map((s) => path.basename(s.path))).toEqual(['notes.txt'])
+  })
+
+  it('refuses a link as the source of a copy or a read, apart from the secret rule', async () => {
+    // covers: Test-1452
+    await put(at('real.txt'), 'r')
+    await fs.symlink(at('real.txt'), at('notes.txt'))
+    forbidden(await call(client, 'local_copy', { from: at('notes.txt'), to: at('dup.txt') }))
+    forbidden(await call(client, 'local_read_text_file', { path: at('notes.txt') }))
+    expect(await exists(at('dup.txt'))).toBe(false)
+  })
 })
