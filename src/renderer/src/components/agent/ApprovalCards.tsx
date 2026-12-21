@@ -41,13 +41,20 @@ function Fact({ label, fact }: { label: string; fact: FileFact | null }): React.
   )
 }
 
-function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.JSX.Element {
+function Card({
+  req,
+  first,
+  armed
+}: {
+  req: ApprovalRequest
+  first: boolean
+  armed: boolean
+}): React.JSX.Element {
   const t = useT()
   const respond = useAgentStore((s) => s.respond)
   const locale = useLocale()
   const [all, setAll] = useState(false)
   const [full, setFull] = useState(false)
-  const [armed, setArmed] = useState(false)
   const [sent, setSent] = useState(false)
   const deny = useRef<HTMLButtonElement>(null)
   const Icon = RISK_ICON[req.risk]
@@ -103,8 +110,6 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
         /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) ||
         active.closest('[role="alertdialog"], [role="dialog"]'))
     if (!busy) deny.current?.focus()
-    const timer = setTimeout(() => setArmed(true), ALLOW_DELAY_MS)
-    return () => clearTimeout(timer)
   }, [first])
   // 답을 보낸 카드는 단추를 바로 잠근다. 보내지 못했으면 다시 누를 수 있게 푼다.
   const answer = async (a: Answer): Promise<void> => {
@@ -112,7 +117,7 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
     if (!(await respond(req.id, a))) setSent(false)
   }
   // 허용은 경로를 다 보여 줄 수 있을 때만 받는다. 세션 허용은 삭제에 없다(B12): main의 값을 그대로 믿지 않는다.
-  // 한 번 맨 앞이 된 카드는 맨 앞에서 벗어나지 않으므로 `armed`는 되돌릴 필요가 없다
+  // `armed`는 목록이 카드 id별로 건다: 맨 앞이 바뀔 때마다 새로 잠기므로 이전에 풀린 값을 이어받지 않는다
   const holdAllow = (first && !armed) || sent || missing > 0
   const canSession = req.canAllowSession && req.risk !== 'delete'
   const copy = async (): Promise<void> => {
@@ -282,6 +287,19 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
 export function ApprovalCards(): React.JSX.Element | null {
   const t = useT()
   const approvals = useAgentStore((s) => s.approvals)
+  const firstId = approvals[0]?.id
+  const [armedId, setArmedId] = useState<string>()
+  const [seen, setSeen] = useState(firstId)
+  // 맨 앞 카드가 바뀌면 그린 직후가 아니라 같은 렌더에서 잠근다: 앞 카드에 끼워 넣어졌다 돌아온 카드도 새로 잠긴다
+  if (seen !== firstId) {
+    setSeen(firstId)
+    setArmedId(undefined)
+  }
+  useEffect(() => {
+    if (!firstId) return
+    const timer = setTimeout(() => setArmedId(firstId), ALLOW_DELAY_MS)
+    return () => clearTimeout(timer)
+  }, [firstId])
   // 알림 영역은 늘 두고 글만 바꾼다: 글을 가진 채 새로 들어온 영역은 읽지 않는 스크린 리더가 있다
   const live = (
     <span role="alert" aria-live="assertive" className="sr-only">
@@ -306,7 +324,7 @@ export function ApprovalCards(): React.JSX.Element | null {
         {t('agent.approval.waiting', { count: approvals.length })}
       </p>
       {approvals.map((req, i) => (
-        <Card key={req.id} req={req} first={i === 0} />
+        <Card key={req.id} req={req} first={i === 0} armed={req.id === armedId} />
       ))}
     </section>
   )

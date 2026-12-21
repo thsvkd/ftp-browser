@@ -451,6 +451,33 @@ describe('clicks that carry over to the next card', () => {
     expect(allow(cards()[0]).disabled).toBe(false)
   })
 
+  it('locks a card again for the full delay each time it becomes the first, also when a restored card slips in front of it', async () => {
+    // covers: Test-1642
+    show(request({ id: 'b', tool: 'delete', risk: 'delete', canAllowSession: false }))
+    wait()
+    expect(button(cards()[0], en['agent.approval.allowBatch']).hasAttribute('disabled')).toBe(false)
+    // 새로 고침 뒤의 복원이 이미 열린 B 앞에 A를 끼워 넣는다
+    act(() =>
+      useAgentStore.setState((s) => ({ approvals: [request({ id: 'a' }), ...s.approvals] }))
+    )
+    expect(allow(cards()[0]).disabled).toBe(true)
+    // A의 잠금이 풀리기 전에 거부하면 B는 이전에 풀려 있던 값을 이어받지 못한다
+    fireEvent.click(button(cards()[0], en['agent.approval.deny']))
+    await flush()
+    close('a')
+    const [card] = cards()
+    const batch = (): boolean =>
+      button(card, en['agent.approval.allowBatch']).hasAttribute('disabled')
+    expect(batch()).toBe(true)
+    fireEvent.click(button(card, en['agent.approval.allowBatch']))
+    await flush()
+    expect(api.calls('agent:approval-respond')).toEqual([['a', 'deny']])
+    wait(ALLOW_DELAY_MS - 1)
+    expect(batch()).toBe(true)
+    wait(1)
+    expect(batch()).toBe(false)
+  })
+
   it('takes the first focus only on the first card, and never from a confirm dialog', () => {
     // covers: Test-1620
     show(request({ id: 'a' }), request({ id: 'b' }), request({ id: 'c' }))
