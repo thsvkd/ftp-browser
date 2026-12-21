@@ -21,6 +21,8 @@ import {
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
+import { createApprovalGate, dbSettings } from './mcp/approvalGate'
+import { createUiContextStore } from './mcp/uiContext'
 import { createJobTracker } from './mcp/jobTracker'
 import { createAgentActivity } from './mcp/agentActivity'
 import { createThumbnailPreviewer } from './mcp/thumbnailPreviews'
@@ -199,10 +201,23 @@ app.whenReady().then(() => {
       if (!win.isDestroyed()) win.webContents.send('agent:session', event)
     }
   }
-  const mcp = new McpService(db, () => createMcpToolServer(agentDeps), undefined, {
-    userDataDir: app.getPath('userData'),
-    version: app.getVersion()
+  // 내장 에이전트(단계 3)의 호출은 확인 게이트를 거치고, 외부 에이전트 호출은 지금처럼 그대로 실행한다(B13).
+  const approvalGate = createApprovalGate(dbSettings(db))
+  const uiContext = createUiContextStore()
+  registry.on('connectionStatus', (state: { server: string; status: string }) => {
+    if (state.status !== 'connected') approvalGate.dropServer(state.server)
   })
+  const mcp = new McpService(
+    db,
+    (audience) =>
+      createMcpToolServer(
+        audience === 'builtin'
+          ? { ...agentDeps, audience, gate: approvalGate, uiContext }
+          : agentDeps
+      ),
+    undefined,
+    { userDataDir: app.getPath('userData'), version: app.getVersion() }
+  )
   registerMcpHandlers(
     mcp,
     buildCliCommand(process.platform, process.execPath, bundledCliPath(__dirname))
