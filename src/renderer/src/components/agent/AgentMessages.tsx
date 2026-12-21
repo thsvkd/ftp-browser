@@ -4,6 +4,7 @@ import { useT, type MessageKey } from '@renderer/i18n'
 import { parseBlocks, parseInline } from '@renderer/lib/agentText'
 import { cn } from '@renderer/lib/utils'
 import { useAgentStore, type AgentMessage } from '@renderer/stores/useAgentStore'
+import { escapeUnsafe } from '@shared/escapeUnsafe'
 
 const NEAR_BOTTOM = 48
 const STATUS_ICON: Record<string, typeof Check> = {
@@ -13,11 +14,14 @@ const STATUS_ICON: Record<string, typeof Check> = {
   failed: X
 }
 
+/** 줄바꿈과 탭은 글의 모양이라 남기고, 방향 바꿈 같은 눈속임 문자는 글자로 풀어 쓴다(카드의 경로와 같은 함수). */
+const safe = (text: string): string => text.replace(/[^\n\r\t]+/g, escapeUnsafe)
+
 /** 마크다운의 일부만 그린다. 모든 글자는 React 텍스트 노드라 HTML, 이미지, 스크립트는 만들어지지 않는다. */
 function Markdown({ text }: { text: string }): React.JSX.Element {
   return (
     <>
-      {parseBlocks(text).map((block, i) =>
+      {parseBlocks(safe(text)).map((block, i) =>
         block.type === 'code' ? (
           <pre
             key={i}
@@ -52,7 +56,7 @@ const Row = memo(function Row({ m }: { m: AgentMessage }): React.JSX.Element {
     return (
       <li className="ml-6 self-end rounded-lg bg-[var(--acw)] px-2.5 py-1.5 text-[13px]">
         <span className="sr-only">{t('agent.you')}: </span>
-        <span className="whitespace-pre-wrap break-words">{m.text}</span>
+        <span className="whitespace-pre-wrap break-words">{safe(m.text)}</span>
       </li>
     )
   if (m.kind === 'agent')
@@ -74,8 +78,10 @@ const Row = memo(function Row({ m }: { m: AgentMessage }): React.JSX.Element {
           className={cn('h-3.5 w-3.5 shrink-0', m.status === 'in_progress' && 'animate-spin')}
           aria-hidden
         />
-        <span className="min-w-0 truncate">{m.title}</span>
-        <span className="shrink-0">· {label.startsWith('agent.tool.') ? m.status : label}</span>
+        <span className="min-w-0 truncate">{safe(m.title)}</span>
+        <span className="shrink-0">
+          · {label.startsWith('agent.tool.') ? safe(m.status) : label}
+        </span>
       </li>
     )
   }
@@ -84,7 +90,7 @@ const Row = memo(function Row({ m }: { m: AgentMessage }): React.JSX.Element {
     <li className="flex items-start gap-1.5 text-[12px] text-[var(--mu)]">
       <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 break-words">
-        {m.kind === 'rejected' ? t('agent.rejected', { title: m.text }) : m.text}
+        {m.kind === 'rejected' ? t('agent.rejected', { title: safe(m.text) }) : safe(m.text)}
       </span>
     </li>
   )
