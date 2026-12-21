@@ -102,6 +102,7 @@ interface Opts {
   installed?: boolean
   login?: LoginState
   onStop?: () => void
+  onDead?: () => void
   startTimeoutMs?: number
   cancelGraceMs?: number
   mcpDelayMs?: number
@@ -145,6 +146,7 @@ function make(o: Opts = {}): Made {
     spawnAdapter,
     onEvent: (e) => events.push(e),
     onStop: o.onStop ?? (() => undefined),
+    onDead: o.onDead ?? (() => undefined),
     startTimeoutMs: o.startTimeoutMs,
     cancelGraceMs: o.cancelGraceMs,
     killGraceMs: o.killGraceMs,
@@ -288,15 +290,18 @@ describe('AcpRunner stop', () => {
   // covers: Test-1563
   it('ends the waiting approval cards when the adapter dies mid-turn, and only then', async () => {
     const onStop = vi.fn()
-    const { runner, procs } = make({ scenario: 'wait-cancel', onStop })
+    const onDead = vi.fn()
+    const { runner, procs } = make({ scenario: 'wait-cancel', onStop, onDead })
     await runner.start()
     const turn = runner.send('long job')
     await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
     procs[0].kill()
     expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
-    expect(onStop).toHaveBeenCalledTimes(1)
+    expect(onDead).toHaveBeenCalledTimes(1)
+    // 외부 에이전트의 작업까지 멈추는 onStop은 부르지 않는다
+    expect(onStop).not.toHaveBeenCalled()
     const idle = vi.fn()
-    const second = make({ onStop: idle })
+    const second = make({ onDead: idle })
     await second.runner.start()
     second.runner.dispose()
     expect(idle).not.toHaveBeenCalled()

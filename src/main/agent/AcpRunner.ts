@@ -46,6 +46,8 @@ export interface RunnerDeps {
   onEvent: (event: RunnerEvent) => void
   /** [중지]가 `session/cancel`과 함께 부르는 앱 쪽 중지(`agent:stop`과 승인 대기 취소) */
   onStop: () => void
+  /** 어댑터가 턴 도중 끝났을 때 대기 중인 승인 카드만 닫는다(외부 에이전트의 작업은 멈추지 않는다) */
+  onDead: () => void
   /** `initialize`와 `session/new`를 기다리는 시간(기본 60초) */
   startTimeoutMs?: number
   /** [중지] 뒤에 어댑터가 턴을 끝내길 기다리는 시간(기본 10초). 넘기면 어댑터를 끊는다. */
@@ -208,7 +210,7 @@ export function createAcpRunner(deps: RunnerDeps): {
     const turnOpen = abortTurn !== null
     abortTurn?.(new Error('The agent stopped.'))
     // 끝난 턴의 승인 카드가 남지 않게 한다(어댑터가 남긴 자식이 연결을 붙들고 있을 수 있다)
-    if (turnOpen) deps.onStop()
+    if (turnOpen) deps.onDead()
     if (p) onEvent({ type: 'state', state: 'stopped' })
   }
   const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>

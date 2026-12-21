@@ -52,7 +52,8 @@ export function createAgentService(deps: AgentServiceDeps): {
           status: (cli) => statusOf(provider, cli),
           mcp: deps.acquireMcp,
           onEvent: (e) => deps.onEvent(provider, e),
-          onStop: stopApp
+          onStop: stopApp,
+          onDead: () => deps.gate.cancelAll()
         })
         runners.set(provider, r)
       }
