@@ -174,18 +174,32 @@ Before writing a spec, a test, or any code:
 
 ## Agent access (MCP and `ftpb`)
 
-Spec: `docs/handoff/agent-access.md`. Off by default. The app shows each tool's risk but never asks
-before running it; approval is left to the agent tool (Claude Code, Codex…).
+Spec: `docs/handoff/agent-access.md`. Off by default. For external agents (Claude Code, Codex…) the
+app shows each tool's risk but never asks before running it; approval is left to the agent tool.
+The built-in agent (spec `docs/handoff/builtin-agent.md`) is different: its calls arrive on their own
+token and wait for the user's approval (`approvalGate.ts`, below).
 
 - `src/main/mcp/McpService.ts`: Streamable HTTP on 127.0.0.1:47821, Bearer token, Host/Origin
   checks; writes the discovery files `<userData>/agent/{endpoint.json,token}` (0600, `discovery.ts`).
-- `mcpTools.ts`: the 12 tools in one `TOOLS` list. `risk` (read · write · upload · delete) builds both
+- `mcpTools.ts`: the 18 external tools (25 for the built-in agent, which also gets 6 `local_*` tools and
+  `get_ui_context`, `builtinOnly`) in one `TOOLS` list. `risk` (read · write · upload · overwrite · delete) builds both
   the `[RISK: …]` first description line and the annotations. Tools call the app services
   (`AgentDeps`) through `agentOps.ts` (connect, rename, delete, download/upload planning);
   `jobTracker.ts` remembers finished jobs for `wait_for_jobs`; `thumbnailPreviews.ts` keeps one
   preview queue per connection. Errors are `CODE: message next-step` isError results. A new tool
-  goes into `TOOLS`, the §2 table of the spec, Test-450 (`TOOL_COUNT` in `McpService.test.ts`) and
+  goes into `TOOLS`, the §2 table of the spec, Test-450 (`TOOL_COUNT` in `McpService.test.ts`), `riskPolicy.ts` and
   an `agent.action.<name>` message in every locale (Test-1350).
+- Callers (`McpService.ts`): the external token and the built-in token have separate handlers, so the
+  caller (`audience`) comes from the server's own token check and never from request headers or
+  bodies. A built-in tool server is only built with a gate (fail-closed). Local paths for the
+  built-in tools go through one policy (`localPolicy.ts`, spec B19).
+- Approval gate (`approvalGate.ts`, built-in calls only): `riskPolicy.ts` rates each call
+  (`classifyCall`; unknown tools are `delete`), presets (ask all · auto edit · auto) and per-level
+  overrides decide whether to ask, and `authorize` waits for `respond`. Only `allow` and
+  `allow-session` approve. It rates again right before running and asks again when the risk rose;
+  a session allowance covers one folder, one server, one tool. Auto mode and a turned-off delete or
+  overwrite question never survive an app restart. `subscribe` and `pending()` feed the window (UI is
+  phase 4). Test numbers 1400–1410 and 1484–1495.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.
