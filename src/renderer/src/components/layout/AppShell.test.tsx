@@ -193,6 +193,33 @@ describe('AppShell — regions', () => {
   })
 })
 
+describe('AppShell — transfer panel', () => {
+  afterEach(() =>
+    useTransferStore.setState({
+      pendingSends: [],
+      panel: { open: false, collapsed: false, rows: [] }
+    })
+  )
+
+  it('draws the transfer panel in the content area, so it never covers the right rail', async () => {
+    // covers: Test-1638
+    render(<AppShell />)
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy())
+    act(() =>
+      useTransferStore.setState({
+        pendingSends: [{ id: 'p1', label: 'notes.txt' }],
+        panel: { open: true, collapsed: false, rows: ['send:p1'] }
+      })
+    )
+    const panel = screen.getByRole('region', { name: en['transferPanel.title'] })
+    // 창에 고정된 상자가 아니라 내용 영역 안에 있다: 오른쪽 레일(에이전트 패널과 승인 카드)이 그 밖이다
+    expect(panel.closest('main')).toBe(document.querySelector('main[data-region="content"]'))
+    expect(panel.closest('aside')).toBeNull()
+    expect(panel.className).not.toMatch(/\bfixed\b/)
+    expect(document.querySelector('aside')?.contains(panel)).toBe(false)
+  })
+})
+
 const layout = (): ReturnType<typeof useLayoutStore.getState> => useLayoutStore.getState()
 const ctrlB = (target: Element, init: Partial<KeyboardEventInit> = {}): boolean =>
   fireEvent.keyDown(target, { key: 'b', code: 'KeyB', ctrlKey: true, ...init })
@@ -600,7 +627,7 @@ describe('AppShell — collapsing a side pane in the split view', () => {
 })
 
 describe('AppShell — transfer panel', () => {
-  it('mounts the transfer panel outside every focus region', async () => {
+  it('does not make the transfer panel a focus region of its own', async () => {
     // covers: Test-1115
     render(<AppShell />)
     await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy())
@@ -613,6 +640,8 @@ describe('AppShell — transfer panel', () => {
       })
     )
     const panel = screen.getByRole('region', { name: 'Transfers' })
-    expect(panel.closest('[data-region]')).toBeNull()
+    // 패널은 자기 지역이 아니다(F6 순환에 없다). 내용 영역 안에 있어 그 지역으로 센다(Test-1638)
+    expect(panel.hasAttribute('data-region')).toBe(false)
+    expect(panel.closest('[data-region]')?.getAttribute('data-region')).toBe('content')
   })
 })

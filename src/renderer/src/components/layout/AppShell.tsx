@@ -158,13 +158,14 @@ export function AppShell(): React.JSX.Element {
           <Explorer />
           {/* 섬은 탐색 영역 하단 가운데에 뜬다 — 창 가운데면 펼친 패널이 오른쪽 레일을 덮는다 */}
           <ShelfDock />
+          {/* 레일 밖에 둔다: 창 오른쪽 아래에 고정하면 레일의 에이전트 패널과 승인 카드를 덮는다 */}
+          <TransferPanel />
         </main>
         <SidePane side="right" id="rail-pane" containerWidth={rowWidth}>
           <RightRail />
         </SidePane>
       </div>
       <StatusBar />
-      <TransferPanel />
       <ConflictSheet />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <AgentFloating />
