@@ -1,0 +1,268 @@
+import { spawn, type ChildProcess } from 'child_process'
+import { mkdirSync } from 'fs'
+import { createRequire } from 'module'
+import { dirname, join } from 'path'
+import { Readable, Writable } from 'stream'
+import type { ClientConnection, StopReason } from '@agentclientprotocol/sdk'
+import { decidePermission, SERVER_NAME, type AgentProvider } from './acpPolicy'
+import type { CliName } from './cliLocator'
+import type { LoginState } from './cliAuth'
+
+export type { AgentProvider }
+
+/** 어댑터를 띄우는 방법. `env`는 앱이 덧붙이는 변수만 담는다(실제 spawn이 process.env 위에 얹는다). */
+export interface AdapterLaunch {
+  provider: AgentProvider
+  env: Record<string, string>
+  cwd: string
+}
+
+export type RunnerEvent =
+  | { type: 'state'; state: 'starting' | 'ready' | 'running' | 'stopped' | 'login-required' }
+  | { type: 'text'; text: string }
+  | { type: 'tool'; id: string; title?: string; status?: string }
+  | { type: 'rejected'; title: string }
+
+export type StartResult =
+  | { ok: true }
+  | { ok: false; code: 'NOT_INSTALLED' | 'LOGIN_REQUIRED' | 'START_FAILED'; message: string }
+export type SendResult =
+  | { ok: true; stopReason: StopReason }
+  | { ok: false; code: 'NOT_RUNNING' | 'BUSY' | 'LOGIN_REQUIRED' | 'ERROR'; message: string }
+
+export interface RunnerDeps {
+  provider: AgentProvider
+  userDataDir: string
+  locate: (name: CliName) => string | null
+  /** 이 에이전트의 CLI가 알려 주는 로그인 여부(`claude auth status`, `codex login status`) */
+  status: (cliPath: string) => Promise<LoginState>
+  /** 내장 에이전트가 쓸 MCP 서버 주소와 토큰 */
+  mcp: () => Promise<{ url: string; token: string }>
+  spawnAdapter?: (launch: AdapterLaunch) => ChildProcess
+  loadSdk?: () => Promise<typeof import('@agentclientprotocol/sdk')>
+  onEvent: (event: RunnerEvent) => void
+  /** [중지]가 `session/cancel`과 함께 부르는 앱 쪽 중지(`agent:stop`과 승인 대기 취소) */
+  onStop: () => void
+}
+
+const AUTH_REQUIRED = -32000
+
+/** Claude는 B5의 `_meta` 3종이 없으면 기본이 모든 권한 허용이다. 항상 보낸다. */
+const CLAUDE_META = {
+  claudeCode: { options: { tools: [], settingSources: [], allowDangerouslySkipPermissions: false } }
+}
+/** B17: 셸·플러그인·앱·브라우저·컴퓨터 사용·훅을 끈다. */
+const CODEX_CONFIG = JSON.stringify({
+  features: {
+    shell_tool: false,
+    plugins: false,
+    apps: false,
+    browser_use: false,
+    computer_use: false,
+    hooks: false
+  }
+})
+
+export function codexHome(userDataDir: string): string {
+  return join(userDataDir, 'agent', 'codex')
+}
+
+export function buildLaunch(
+  provider: AgentProvider,
+  cliPath: string,
+  userDataDir: string
+): AdapterLaunch {
+  const cwd = join(userDataDir, 'agent', 'work')
+  if (provider === 'claude') return { provider, cwd, env: { CLAUDE_CODE_EXECUTABLE: cliPath } }
+  return {
+    provider,
+    cwd,
+    env: {
+      CODEX_PATH: cliPath,
+      CODEX_HOME: codexHome(userDataDir),
+      INITIAL_AGENT_MODE: 'read-only',
+      CODEX_CONFIG
+    }
+  }
+}
+
+const ADAPTER_PACKAGE = {
+  claude: '@agentclientprotocol/claude-agent-acp',
+  codex: '@agentclientprotocol/codex-acp'
+} as const
+
+/** 어댑터를 Electron 자체(`ELECTRON_RUN_AS_NODE`)로 띄운다. 이 모드는 ASAR 안의 ESM과 의존 패키지를 그대로 읽는다. */
+export function spawnAdapterProcess(launch: AdapterLaunch): ChildProcess {
+  const pkgJson = createRequire(__filename).resolve(
+    `${ADAPTER_PACKAGE[launch.provider]}/package.json`
+  )
+  const pkg = createRequire(pkgJson)(pkgJson) as { bin: string | Record<string, string> }
+  const bin = typeof pkg.bin === 'string' ? pkg.bin : Object.values(pkg.bin)[0]
+  const entry = join(dirname(pkgJson), bin)
+  return spawn(process.execPath, [entry], {
+    cwd: launch.cwd,
+    env: { ...process.env, ...launch.env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true
+  })
+}
+
+const errorCode = (e: unknown): number | undefined =>
+  typeof e === 'object' && e !== null && typeof (e as { code?: unknown }).code === 'number'
+    ? (e as { code: number }).code
+    : undefined
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+export function createAcpRunner(deps: RunnerDeps): {
+  start(): Promise<StartResult>
+  send(text: string): Promise<SendResult>
+  cancel(): Promise<void>
+  dispose(): void
+} {
+  const { provider, onEvent } = deps
+  const cliName: CliName = provider
+  let child: ChildProcess | null = null
+  let conn: ClientConnection | null = null
+  let sessionId: string | null = null
+  let running = false
+  let starting: Promise<StartResult> | null = null
+
+  const teardown = (): void => {
+    sessionId = null
+    const c = conn
+    const p = child
+    conn = null
+    child = null
+    c?.close()
+    p?.kill()
+  }
+
+  async function doStart(): Promise<StartResult> {
+    const cli = deps.locate(cliName)
+    if (!cli) {
+      return {
+        ok: false,
+        code: 'NOT_INSTALLED',
+        message: `The ${cliName} CLI was not found. Install it, sign in, and try again.`
+      }
+    }
+    if ((await deps.status(cli)) === 'logged-out') {
+      onEvent({ type: 'state', state: 'login-required' })
+      return { ok: false, code: 'LOGIN_REQUIRED', message: `Sign in to ${cliName} first.` }
+    }
+    onEvent({ type: 'state', state: 'starting' })
+    try {
+      const launch = buildLaunch(provider, cli, deps.userDataDir)
+      mkdirSync(launch.cwd, { recursive: true })
+      if (provider === 'codex') mkdirSync(launch.env.CODEX_HOME, { recursive: true })
+      const mcp = await deps.mcp()
+      const sdk = await (deps.loadSdk ?? (() => import('@agentclientprotocol/sdk')))()
+      const proc = (deps.spawnAdapter ?? spawnAdapterProcess)(launch)
+      child = proc
+      proc.on('exit', () => {
+        if (child === proc) teardown()
+        onEvent({ type: 'state', state: 'stopped' })
+      })
+      const stream = sdk.ndJsonStream(
+        Writable.toWeb(proc.stdin as Writable) as WritableStream<Uint8Array>,
+        Readable.toWeb(proc.stdout as Readable) as ReadableStream<Uint8Array>
+      )
+      const app = sdk
+        .client({ name: 'ftp-browser' })
+        .onRequest('session/request_permission', ({ params }) => {
+          const decision = decidePermission(provider, params)
+          if (decision.allow)
+            return { outcome: { outcome: 'selected', optionId: decision.optionId } }
+          onEvent({ type: 'rejected', title: decision.title })
+          return { outcome: { outcome: 'cancelled' } }
+        })
+        .onNotification('session/update', ({ params }) => {
+          const u = params.update
+          if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
+            onEvent({ type: 'text', text: u.content.text })
+          } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+            onEvent({
+              type: 'tool',
+              id: u.toolCallId,
+              title: u.title ?? undefined,
+              status: u.status ?? undefined
+            })
+          }
+        })
+      const connection = app.connect(stream)
+      conn = connection
+      await connection.agent.request('initialize', {
+        protocolVersion: sdk.PROTOCOL_VERSION,
+        clientCapabilities: {}
+      })
+      const session = await connection.agent.request('session/new', {
+        cwd: launch.cwd,
+        mcpServers: [
+          {
+            type: 'http',
+            name: SERVER_NAME,
+            url: mcp.url,
+            headers: [{ name: 'Authorization', value: `Bearer ${mcp.token}` }]
+          }
+        ],
+        ...(provider === 'claude' ? { _meta: CLAUDE_META } : {})
+      })
+      sessionId = session.sessionId
+      onEvent({ type: 'state', state: 'ready' })
+      return { ok: true }
+    } catch (e) {
+      teardown()
+      if (errorCode(e) === AUTH_REQUIRED) {
+        onEvent({ type: 'state', state: 'login-required' })
+        return { ok: false, code: 'LOGIN_REQUIRED', message: messageOf(e) }
+      }
+      return { ok: false, code: 'START_FAILED', message: messageOf(e) }
+    }
+  }
+
+  return {
+    start() {
+      if (sessionId) return Promise.resolve<StartResult>({ ok: true })
+      starting ??= doStart().finally(() => (starting = null))
+      return starting
+    },
+
+    async send(text) {
+      const agent = conn?.agent
+      if (!agent || !sessionId)
+        return { ok: false, code: 'NOT_RUNNING', message: 'The agent is not running.' }
+      if (running)
+        return { ok: false, code: 'BUSY', message: 'A message is already being answered.' }
+      running = true
+      onEvent({ type: 'state', state: 'running' })
+      try {
+        const res = await agent.request('session/prompt', {
+          sessionId,
+          prompt: [{ type: 'text', text }]
+        })
+        return { ok: true, stopReason: res.stopReason }
+      } catch (e) {
+        if (errorCode(e) === AUTH_REQUIRED) {
+          onEvent({ type: 'state', state: 'login-required' })
+          return { ok: false, code: 'LOGIN_REQUIRED', message: messageOf(e) }
+        }
+        return { ok: false, code: 'ERROR', message: messageOf(e) }
+      } finally {
+        running = false
+        if (sessionId) onEvent({ type: 'state', state: 'ready' })
+      }
+    },
+
+    async cancel() {
+      try {
+        if (conn && sessionId) await conn.agent.notify('session/cancel', { sessionId })
+      } finally {
+        deps.onStop()
+      }
+    },
+
+    dispose() {
+      teardown()
+    }
+  }
+}

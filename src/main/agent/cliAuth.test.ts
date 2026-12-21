@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import { createCliAuth, type RunResult } from './cliAuth'
+
+type Call = { file: string; args: string[]; env?: Record<string, string> }
+
+function harness(replies: RunResult[]): { auth: ReturnType<typeof createCliAuth>; calls: Call[] } {
+  const calls: Call[] = []
+  const auth = createCliAuth(async (file, args, opts) => {
+    calls.push({ file, args, env: opts?.env })
+    return replies.shift() ?? { code: 1, stdout: '' }
+  })
+  return { auth, calls }
+}
+const json = (o: object): RunResult => ({ code: 0, stdout: JSON.stringify(o) })
+
+describe('Claude login state', () => {
+  // covers: Test-1421
+  it('reads `claude auth status` and nothing else decides', async () => {
+    const { auth, calls } = harness([
+      json({ loggedIn: true, email: 'x@y.z' }),
+      json({ loggedIn: false })
+    ])
+    expect(await auth.claudeStatus('/bin/claude')).toBe('logged-in')
+    expect(await auth.claudeStatus('/bin/claude')).toBe('logged-out')
+    expect(calls.map((c) => [c.file, ...c.args])).toEqual([
+      ['/bin/claude', 'auth', 'status'],
+      ['/bin/claude', 'auth', 'status']
+    ])
+  })
+
+  it('answers "unknown" for output it cannot parse', async () => {
+    const { auth } = harness([
+      { code: 0, stdout: 'not json' },
+      { code: 1, stdout: '' }
+    ])
+    expect(await auth.claudeStatus('/bin/claude')).toBe('unknown')
+    expect(await auth.claudeStatus('/bin/claude')).toBe('unknown')
+  })
+
+  // covers: Test-1422
+  it('logs in by running `claude auth login`, then re-reads the status and returns only the state', async () => {
+    const { auth, calls } = harness([
+      { code: 0, stdout: 'secret-token-abc' },
+      json({ loggedIn: true, email: 'x@y.z', orgName: 'Org' })
+    ])
+    const result = await auth.claudeLogin('/bin/claude')
+    expect(result).toBe('logged-in')
+    expect(calls.map((c) => c.args)).toEqual([
+      ['auth', 'login'],
+      ['auth', 'status']
+    ])
+    expect(JSON.stringify(result)).not.toMatch(/secret|x@y\.z|Org/)
+  })
+})
+
+describe('Codex login state', () => {
+  const HOME = '/data/agent/codex'
+
+  // covers: Test-1434
+  it('reads `codex login status` with the dedicated CODEX_HOME only', async () => {
+    const { auth, calls } = harness([
+      { code: 0, stdout: 'Logged in using ChatGPT' },
+      { code: 1, stdout: 'Not logged in' },
+      { code: 0, stdout: 'Not logged in' }
+    ])
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-in')
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-out')
+    expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-out')
+    for (const c of calls) {
+      expect(c.args).toEqual(['login', 'status'])
+      expect(c.env).toEqual({ CODEX_HOME: HOME })
+    }
+  })
+
+  // covers: Test-1434
+  it('logs in inside the dedicated home, with the device flow when asked, and re-reads the status', async () => {
+    const { auth, calls } = harness([
+      { code: 0, stdout: '' },
+      { code: 0, stdout: 'Logged in using ChatGPT' }
+    ])
+    expect(await auth.codexLogin('/bin/codex', HOME, { deviceAuth: true })).toBe('logged-in')
+    expect(calls[0].args).toEqual(['login', '--device-auth'])
+    expect(calls[0].env).toEqual({ CODEX_HOME: HOME })
+    expect(calls[1].args).toEqual(['login', 'status'])
+  })
+})
