@@ -105,6 +105,14 @@ describe('agentService wiring', () => {
     expect(service.runner('codex')).not.toBe(before)
   })
 
+  // covers: Test-1551
+  it('dispose() closes every runner it handed out', () => {
+    const { service } = make()
+    const closes = (['claude', 'codex'] as const).map((p) => vi.spyOn(service.runner(p), 'dispose'))
+    service.dispose()
+    for (const close of closes) expect(close).toHaveBeenCalledTimes(1)
+  })
+
   // covers: Test-1541
   it('main closes the agent service when the app quits', () => {
     const main = readFileSync(join(__dirname, '..', 'index.ts'), 'utf-8')

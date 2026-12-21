@@ -48,11 +48,14 @@ export interface RunnerDeps {
   startTimeoutMs?: number
   /** [중지] 뒤에 어댑터가 턴을 끝내길 기다리는 시간(기본 10초). 넘기면 어댑터를 끊는다. */
   cancelGraceMs?: number
+  /** 어댑터가 SIGTERM을 받고도 살아 있을 때 SIGKILL을 보내기까지의 시간(기본 2초) */
+  killGraceMs?: number
 }
 
 const AUTH_REQUIRED = -32000
 const START_TIMEOUT_MS = 60_000
 const CANCEL_GRACE_MS = 10_000
+const KILL_GRACE_MS = 2_000
 
 /** Claude는 B5의 `_meta` 3종이 없으면 기본이 모든 권한 허용이다. 항상 보낸다. */
 const CLAUDE_META = {
@@ -187,6 +190,9 @@ export function createAcpRunner(deps: RunnerDeps): {
     graceTimer = null
     c?.close()
     p?.kill()
+    // SIGTERM을 무시하는 프로세스가 남지 않게 한다
+    // (이미 끝난 프로세스에는 Node가 신호를 보내지 않는다)
+    if (p) setTimeout(() => p.kill('SIGKILL'), deps.killGraceMs ?? KILL_GRACE_MS).unref()
     abortTurn?.(new Error('The agent stopped.'))
     if (p) onEvent({ type: 'state', state: 'stopped' })
   }
@@ -296,7 +302,8 @@ export function createAcpRunner(deps: RunnerDeps): {
         ]),
         deps.startTimeoutMs ?? START_TIMEOUT_MS
       )
-      if (disposed) return startFailed()
+      // `dispose()`와 어댑터 종료는 `teardown()`이 연결을 비운다. 응답과 맞붙으면 정리된 연결에 성공을 적을 수 있다.
+      if (conn !== connection) return startFailed()
       sessionId = session.sessionId
       onEvent({ type: 'state', state: 'ready' })
       return { ok: true }

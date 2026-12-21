@@ -50,6 +50,9 @@ const OPTIONS = [
   { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
 ]
 
+// SIGTERM을 무시하는 어댑터(끊기 시험)
+if (scenario === 'ignore-term') process.on('SIGTERM', () => undefined)
+let prompts = 0
 let cancelNow
 const cancelled = new Promise((resolve) => (cancelNow = resolve))
 
@@ -59,9 +62,12 @@ const app = agent()
     if (scenario === 'hang-init') await new Promise(() => undefined)
     return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {}, authMethods: [] }
   })
-  .onRequest('session/new', ({ params }) => {
+  .onRequest('session/new', async ({ params }) => {
     log({ method: 'session/new', params })
     if (scenario === 'auth-new') throw RequestError.authRequired()
+    if (scenario === 'slow-new') await new Promise((resolve) => setTimeout(resolve, 400))
+    // 답을 보낸 직후 프로세스가 끝난다(응답과 종료가 맞붙는 경쟁)
+    if (scenario === 'new-exit') setTimeout(() => process.exit(0), 0)
     return { sessionId: 's1' }
   })
   .onNotification('session/cancel', ({ params }) => {
@@ -71,6 +77,15 @@ const app = agent()
   .onRequest('session/prompt', async ({ params, client }) => {
     log({ method: 'session/prompt', params })
     if (scenario === 'auth') throw RequestError.authRequired()
+    // 첫 턴은 중지로 끝나고, 다음 턴은 한참 걸린다(유예 타이머가 남았는지 본다)
+    if (scenario === 'cancel-then-slow' && ++prompts === 1) {
+      await cancelled
+      return { stopReason: 'cancelled' }
+    }
+    if (scenario === 'cancel-then-slow') {
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      return { stopReason: 'end_turn' }
+    }
     if (scenario === 'ignore-cancel') await new Promise(() => undefined)
     if (scenario === 'late-perm') {
       // 중지한 뒤에 어댑터가 새 도구 호출을 시도하는 경쟁

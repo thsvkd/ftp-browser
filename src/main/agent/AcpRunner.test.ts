@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'child_process'
+import { EventEmitter } from 'events'
+import { PassThrough } from 'stream'
 import {
   existsSync,
   mkdirSync,
@@ -19,6 +21,7 @@ import {
   spawnAdapterProcess,
   type AdapterLaunch,
   type AgentProvider,
+  type RunnerDeps,
   type RunnerEvent
 } from './AcpRunner'
 import type { LoginState } from './cliAuth'
@@ -85,6 +88,7 @@ interface Made {
   runner: ReturnType<typeof createAcpRunner>
   events: RunnerEvent[]
   launches: AdapterLaunch[]
+  procs: ChildProcess[]
   spawnAdapter: ReturnType<typeof vi.fn>
   mcp: ReturnType<typeof vi.fn>
   status: ReturnType<typeof vi.fn>
@@ -98,26 +102,35 @@ interface Opts {
   startTimeoutMs?: number
   cancelGraceMs?: number
   mcpDelayMs?: number
+  statusDelayMs?: number
+  killGraceMs?: number
   spawnAdapter?: (launch: AdapterLaunch) => ChildProcess
+  loadSdk?: RunnerDeps['loadSdk']
 }
 
 function make(o: Opts = {}): Made {
   const provider = o.provider ?? 'claude'
   const events: RunnerEvent[] = []
   const launches: AdapterLaunch[] = []
+  const procs: ChildProcess[] = []
   const spawnAdapter = vi.fn((launch: AdapterLaunch) => {
     launches.push(launch)
     if (o.spawnAdapter) return o.spawnAdapter(launch)
-    return spawn(process.execPath, [MOCK], {
+    const proc = spawn(process.execPath, [MOCK], {
       stdio: ['pipe', 'pipe', 'ignore'],
       env: { ...process.env, MOCK_LOG: log, MOCK_SCENARIO: o.scenario ?? 'basic' }
     })
+    procs.push(proc)
+    return proc
   })
   const mcp = vi.fn(async () => {
     if (o.mcpDelayMs) await new Promise((r) => setTimeout(r, o.mcpDelayMs))
     return MCP
   })
-  const status = vi.fn(async () => o.login ?? 'logged-in')
+  const status = vi.fn(async () => {
+    if (o.statusDelayMs) await new Promise((r) => setTimeout(r, o.statusDelayMs))
+    return o.login ?? 'logged-in'
+  })
   const runner = createAcpRunner({
     provider,
     userDataDir: dir,
@@ -128,10 +141,12 @@ function make(o: Opts = {}): Made {
     onEvent: (e) => events.push(e),
     onStop: o.onStop ?? (() => undefined),
     startTimeoutMs: o.startTimeoutMs,
-    cancelGraceMs: o.cancelGraceMs
+    cancelGraceMs: o.cancelGraceMs,
+    killGraceMs: o.killGraceMs,
+    loadSdk: o.loadSdk
   })
   runners.push(runner)
-  return { runner, events, launches, spawnAdapter, mcp, status }
+  return { runner, events, launches, procs, spawnAdapter, mcp, status }
 }
 
 describe('AcpRunner start (Claude)', () => {
@@ -409,6 +424,146 @@ describe('AcpRunner lifecycle limits', () => {
         expect(statSync(join(dir, sub)).mode & 0o077).toBe(0)
     }
   )
+})
+
+describe('AcpRunner stale events and races', () => {
+  const stopped = (events: RunnerEvent[]): number =>
+    events.filter((e) => e.type === 'state' && e.state === 'stopped').length
+
+  // covers: Test-1548
+  it('ignores the late exit of an earlier adapter process once a new one runs', async () => {
+    const { runner, events, procs } = make()
+    await runner.start()
+    procs[0].kill()
+    await vi.waitFor(() => expect(stopped(events)).toBe(1))
+    expect(await runner.start()).toEqual({ ok: true })
+    procs[0].emit('exit', 0, null)
+    expect(await runner.send('hi')).toEqual({ ok: true, stopReason: 'end_turn' })
+    expect(stopped(events)).toBe(1)
+  })
+
+  // covers: Test-1549
+  it('does not spawn an adapter when dispose() comes during the login check', async () => {
+    const { runner, spawnAdapter, mcp, events } = make({ statusDelayMs: 200 })
+    const started = runner.start()
+    await new Promise((r) => setTimeout(r, 50))
+    runner.dispose()
+    expect(await started).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
+    expect(mcp).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+  })
+
+  // covers: Test-1549
+  it('closes the adapter when dispose() comes while session/new is pending', async () => {
+    const { runner, events, procs } = make({ scenario: 'slow-new' })
+    const started = runner.start()
+    await vi.waitFor(() => expect(first('session/new')).toBeDefined())
+    runner.dispose()
+    expect(await started).toMatchObject({ ok: false, code: 'START_FAILED' })
+    await vi.waitFor(() => expect(procs[0].exitCode ?? procs[0].signalCode).not.toBeNull())
+    expect(stopped(events)).toBe(1)
+    expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+  })
+
+  // covers: Test-1548, Test-1549
+  describe('with a scripted SDK', () => {
+    /** 프로세스와 연결을 시험이 쥐는 가짜 어댑터. `onNew`가 `session/new` 응답 직전에 불린다. */
+    function scripted(onNew: () => void = () => undefined): {
+      proc: ChildProcess
+      closeConnection: () => void
+      spawnAdapter: () => ChildProcess
+      loadSdk: () => Promise<typeof import('@agentclientprotocol/sdk')>
+    } {
+      const proc = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        exitCode: null,
+        signalCode: null,
+        kill: vi.fn()
+      }) as unknown as ChildProcess
+      let closeConnection: () => void = () => undefined
+      const connection = {
+        agent: {
+          request: async (method: string): Promise<object> => {
+            if (method !== 'session/new') return {}
+            onNew()
+            return { sessionId: 's1' }
+          },
+          notify: async (): Promise<void> => undefined
+        },
+        closed: new Promise<void>((resolve) => (closeConnection = resolve)),
+        close: (): void => undefined
+      }
+      const builder = {
+        onRequest: () => builder,
+        onNotification: () => builder,
+        connect: () => connection
+      }
+      return {
+        proc,
+        closeConnection: () => closeConnection(),
+        spawnAdapter: () => proc,
+        loadSdk: async () =>
+          ({
+            PROTOCOL_VERSION: 1,
+            ndJsonStream: () => ({}),
+            client: () => builder
+          }) as unknown as typeof import('@agentclientprotocol/sdk')
+      }
+    }
+
+    it('does not report a start whose adapter exited as session/new answered', async () => {
+      const fake: ReturnType<typeof scripted> = scripted(() => fake.proc.emit('exit', 1, null))
+      const { runner, events } = make(fake)
+      expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+      expect(events).not.toContainEqual({ type: 'state', state: 'ready' })
+      expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
+    })
+
+    it('ignores the late connection close of an earlier adapter once a new one runs', async () => {
+      const one = scripted()
+      const two = scripted()
+      const queue = [one, two]
+      const { runner, events } = make({
+        spawnAdapter: () => queue[0].spawnAdapter(),
+        loadSdk: () => queue[0].loadSdk()
+      })
+      await runner.start()
+      one.proc.emit('exit', 0, null)
+      queue.shift()
+      expect(await runner.start()).toEqual({ ok: true })
+      one.closeConnection()
+      await new Promise((r) => setTimeout(r, 20))
+      expect(events.filter((e) => e.type === 'state' && e.state === 'stopped')).toHaveLength(1)
+      expect(await runner.send('x')).toMatchObject({ ok: true })
+    })
+  })
+
+  // covers: Test-1550
+  it('drops the stop timer when the turn ends, so a later turn is not cut off', async () => {
+    const { runner } = make({ scenario: 'cancel-then-slow', cancelGraceMs: 250 })
+    await runner.start()
+    const turn = runner.send('one')
+    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await runner.cancel()
+    expect(await turn).toEqual({ ok: true, stopReason: 'cancelled' })
+    // 새 턴이 유예 시간보다 오래 걸려도 이전 중지의 타이머가 세션을 끊지 않는다
+    expect(await runner.send('two')).toEqual({ ok: true, stopReason: 'end_turn' })
+  })
+
+  // covers: Test-1552
+  it('kills an adapter that ignores SIGTERM after a grace period', async () => {
+    const { runner, procs } = make({ scenario: 'ignore-term', killGraceMs: 200 })
+    await runner.start()
+    const kill = vi.spyOn(procs[0], 'kill')
+    runner.dispose()
+    expect(kill.mock.calls).toEqual([[]])
+    await new Promise((r) => setTimeout(r, 100))
+    expect(kill.mock.calls).toEqual([[]]) // 유예 시간 안에는 SIGKILL을 보내지 않는다
+    await vi.waitFor(() => expect(procs[0].signalCode).toBe('SIGKILL'), { timeout: 3000 })
+    expect(kill.mock.calls).toEqual([[], ['SIGKILL']])
+  })
 })
 
 describe('adapter environment', () => {
