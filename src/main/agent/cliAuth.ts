@@ -76,7 +76,10 @@ export const spawnRun: Run = (file, args, opts) =>
     const timer = setTimeout(() => child.kill(), opts?.timeoutMs ?? STATUS_TIMEOUT_MS)
     child.stdout.on('data', out.write)
     child.stderr.on('data', err.write)
+    let finished = false
     const done = (code: number | null): void => {
+      if (finished) return
+      finished = true
       clearTimeout(timer)
       out.end()
       err.end()
@@ -106,7 +109,9 @@ export function createCliAuth(run: Run = spawnRun): {
       const status = JSON.parse(stdout) as { loggedIn?: unknown; authMethod?: unknown }
       if (typeof status.loggedIn !== 'boolean') return 'unknown'
       // API 키 인증은 구독 로그인이 아니다(B18). 키로 쓰면 과금이 구독에서 API로 바뀐다.
-      return status.loggedIn && status.authMethod !== 'api_key' ? 'logged-in' : 'logged-out'
+      if (!status.loggedIn || status.authMethod === 'api_key') return 'logged-out'
+      // 구독 로그인이 내는 값(`claude.ai`)만 믿고, 모르는 값은 시작하지 않게 알 수 없음으로 둔다
+      return status.authMethod === 'claude.ai' ? 'logged-in' : 'unknown'
     } catch {
       return 'unknown'
     }

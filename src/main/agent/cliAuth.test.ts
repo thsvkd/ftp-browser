@@ -29,7 +29,7 @@ describe('Claude login state', () => {
   // covers: Test-1421
   it('reads `claude auth status` and nothing else decides', async () => {
     const { auth, calls } = harness([
-      json({ loggedIn: true, email: 'x@y.z' }),
+      json({ loggedIn: true, authMethod: 'claude.ai', email: 'x@y.z' }),
       json({ loggedIn: false })
     ])
     expect(await auth.claudeStatus('/bin/claude')).toBe('logged-in')
@@ -49,11 +49,21 @@ describe('Claude login state', () => {
     expect(await auth.claudeStatus('/bin/claude')).toBe('unknown')
   })
 
+  // covers: Test-1565
+  it('answers "unknown" when it is logged in with an auth method it does not know as a subscription', async () => {
+    const { auth } = harness([
+      json({ loggedIn: true }),
+      json({ loggedIn: true, authMethod: 'something_new' })
+    ])
+    expect(await auth.claudeStatus('/bin/claude')).toBe('unknown')
+    expect(await auth.claudeStatus('/bin/claude')).toBe('unknown')
+  })
+
   // covers: Test-1422
   it('logs in by running `claude auth login`, then re-reads the status and returns only the state', async () => {
     const { auth, calls } = harness([
       { code: 0, stdout: 'secret-token-abc' },
-      json({ loggedIn: true, email: 'x@y.z', orgName: 'Org' })
+      json({ loggedIn: true, authMethod: 'claude.ai', email: 'x@y.z', orgName: 'Org' })
     ])
     const result = await auth.claudeLogin('/bin/claude')
     expect(result).toBe('logged-in')

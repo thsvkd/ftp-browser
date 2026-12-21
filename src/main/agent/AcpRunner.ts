@@ -114,8 +114,8 @@ export function ensureCodexHome(userDataDir: string): string {
   const file = join(home, 'config.toml')
   const tmp = `${file}.${process.pid}.tmp`
   rmSync(tmp, { force: true })
-  writeFileSync(tmp, toml.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
   try {
+    writeFileSync(tmp, toml.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
     renameSync(tmp, file)
   } catch (e) {
     rmSync(tmp, { force: true })
@@ -244,6 +244,10 @@ export function createAcpRunner(deps: RunnerDeps): {
       onEvent({ type: 'state', state: 'login-required' })
       return { ok: false, code: 'LOGIN_REQUIRED', message: `Sign in to ${cliName} first.` }
     }
+    // 확인하지 못했다면 CLI에 저장된 다른 인증(API 키 등)으로 시작해 과금이 생길 수 있다
+    if (loginState !== 'logged-in') {
+      return { ok: false, code: 'START_FAILED', message: `Could not confirm the ${cliName} login.` }
+    }
     onEvent({ type: 'state', state: 'starting' })
     try {
       const launch = buildLaunch(provider, cli, deps.userDataDir)
@@ -273,7 +277,7 @@ export function createAcpRunner(deps: RunnerDeps): {
       const app = sdk
         .client({ name: 'ftp-browser' })
         .onRequest('session/request_permission', ({ params }) => {
-          if (cancelled || params.sessionId !== sessionId)
+          if (cancelled || !running || conn !== connection || params.sessionId !== sessionId)
             return { outcome: { outcome: 'cancelled' } }
           const decision = decidePermission(provider, params)
           if (decision.allow)
@@ -382,7 +386,8 @@ export function createAcpRunner(deps: RunnerDeps): {
       cancelled = true
       // 앱 쪽 작업과 승인 카드를 먼저 끝낸다. 어댑터가 느리거나 죽어도 도구 호출은 멈춘다.
       deps.onStop()
-      if (!conn || !sessionId) return
+      const connection = conn
+      if (!connection || !sessionId) return
       if (running) {
         graceTimer ??= setTimeout(() => {
           graceTimer = null
@@ -390,9 +395,10 @@ export function createAcpRunner(deps: RunnerDeps): {
         }, deps.cancelGraceMs ?? CANCEL_GRACE_MS)
       }
       try {
-        await conn.agent.notify('session/cancel', { sessionId })
+        await connection.agent.notify('session/cancel', { sessionId })
       } catch {
-        teardown()
+        // 알림이 늦게 실패했을 때 그사이 시작된 새 세션을 닫지 않는다
+        if (conn === connection) teardown()
       }
     },
 

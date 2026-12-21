@@ -35,6 +35,12 @@ vi.mock('child_process', async (orig) => {
   return { ...m, spawn: vi.fn(m.spawn) }
 })
 
+// 쓰기 실패를 시험이 끼워 넣을 수 있게 한다(그 밖에는 실제 fs)
+vi.mock('fs', async (orig) => {
+  const m = await orig<typeof import('fs')>()
+  return { ...m, writeFileSync: vi.fn(m.writeFileSync) }
+})
+
 const MOCK = fileURLToPath(new URL('./__fixtures__/mockAcpAgent.mjs', import.meta.url))
 const MCP = { url: 'http://127.0.0.1:47821/mcp', token: 'builtin-token-xyz' }
 
@@ -204,6 +210,14 @@ describe('AcpRunner start (Claude)', () => {
     expect(await runner.start()).toMatchObject({ ok: false, code: 'LOGIN_REQUIRED' })
     expect(status).toHaveBeenCalledWith('/bin/claude')
     expect(spawnAdapter).not.toHaveBeenCalled()
+  })
+
+  // covers: Test-1565
+  it('does not start when the login state cannot be confirmed', async () => {
+    const { runner, spawnAdapter, mcp } = make({ login: 'unknown' })
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
+    expect(mcp).not.toHaveBeenCalled()
   })
 
   // covers: Test-1423
@@ -378,6 +392,16 @@ describe('Codex launch', () => {
     expect(readdirSync(home)).toEqual(['config.toml'])
   })
 
+  // covers: Test-1568
+  it('leaves no temporary file behind when writing it fails', () => {
+    vi.mocked(writeFileSync).mockImplementationOnce((path) => {
+      writeFileSync(path, 'half')
+      throw new Error('ENOSPC')
+    })
+    expect(() => ensureCodexHome(dir)).toThrow(/ENOSPC/)
+    expect(readdirSync(join(dir, 'agent', 'codex'))).toEqual([])
+  })
+
   // covers: Test-1562
   it('refuses a symlinked CODEX_HOME so nothing is written outside it', () => {
     const outside = join(dir, 'outside')
@@ -539,6 +563,9 @@ describe('AcpRunner stale events and races', () => {
     /** 프로세스와 연결을 시험이 쥐는 가짜 어댑터. `onNew`가 `session/new` 응답 직전에 불린다. */
     function scripted(onNew: () => void = () => undefined): {
       proc: ChildProcess
+      notify: { fn: () => Promise<void> }
+      hold: { prompt: boolean }
+      onRequest: (method: string, params: object) => unknown
       closeConnection: () => void
       spawnAdapter: () => ChildProcess
       loadSdk: () => Promise<typeof import('@agentclientprotocol/sdk')>
@@ -551,25 +578,35 @@ describe('AcpRunner stale events and races', () => {
         kill: vi.fn()
       }) as unknown as ChildProcess
       let closeConnection: () => void = () => undefined
+      const handlers: Record<string, (c: { params: object }) => unknown> = {}
+      const notify = { fn: async (): Promise<void> => undefined }
+      const hold = { prompt: false }
       const connection = {
         agent: {
           request: async (method: string): Promise<object> => {
+            if (method === 'session/prompt' && hold.prompt) return new Promise(() => undefined)
             if (method !== 'session/new') return {}
             onNew()
             return { sessionId: 's1' }
           },
-          notify: async (): Promise<void> => undefined
+          notify: () => notify.fn()
         },
         closed: new Promise<void>((resolve) => (closeConnection = resolve)),
         close: (): void => undefined
       }
       const builder = {
-        onRequest: () => builder,
+        onRequest: (method: string, h: (c: { params: object }) => unknown) => {
+          handlers[method] = h
+          return builder
+        },
         onNotification: () => builder,
         connect: () => connection
       }
       return {
         proc,
+        notify,
+        hold,
+        onRequest: (method, params) => handlers[method]({ params }),
         closeConnection: () => closeConnection(),
         spawnAdapter: () => proc,
         loadSdk: async () =>
@@ -580,6 +617,72 @@ describe('AcpRunner stale events and races', () => {
           }) as unknown as typeof import('@agentclientprotocol/sdk')
       }
     }
+
+    const ours = {
+      sessionId: 's1',
+      options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
+      toolCall: {
+        toolCallId: 't1',
+        title: 'mcp__ftp-browser__x',
+        _meta: { claudeCode: { toolName: 'mcp__ftp-browser__x' } }
+      }
+    }
+    const restart = async (): Promise<{
+      one: ReturnType<typeof scripted>
+      two: ReturnType<typeof scripted>
+      runner: ReturnType<typeof createAcpRunner>
+    }> => {
+      const one = scripted()
+      const two = scripted()
+      const queue = [one, two]
+      const { runner } = make({
+        spawnAdapter: () => queue[0].spawnAdapter(),
+        loadSdk: () => queue[0].loadSdk()
+      })
+      await runner.start()
+      one.proc.emit('exit', 0, null)
+      queue.shift()
+      expect(await runner.start()).toEqual({ ok: true })
+      return { one, two, runner }
+    }
+
+    // covers: Test-1566
+    it('does not close a newer session when an earlier session/cancel notice fails late', async () => {
+      const one = scripted()
+      let fail: (e: Error) => void = () => undefined
+      one.notify.fn = () => new Promise((_, reject) => (fail = reject))
+      const two = scripted()
+      const queue = [one, two]
+      const { runner } = make({
+        spawnAdapter: () => queue[0].spawnAdapter(),
+        loadSdk: () => queue[0].loadSdk()
+      })
+      await runner.start()
+      const cancelled = runner.cancel()
+      one.proc.emit('exit', 0, null)
+      queue.shift()
+      expect(await runner.start()).toEqual({ ok: true })
+      fail(new Error('write after end'))
+      await cancelled
+      expect(await runner.send('x')).toMatchObject({ ok: true })
+    })
+
+    // covers: Test-1567
+    it('rejects a permission request when no turn is running or it comes from an earlier connection', async () => {
+      const { one, two, runner } = await restart()
+      const cancelled = { outcome: { outcome: 'cancelled' } }
+      // 턴이 없을 때(끝난 턴의 늦은 요청)
+      expect(two.onRequest('session/request_permission', ours)).toEqual(cancelled)
+      two.hold.prompt = true
+      const turn = runner.send('go')
+      // 턴이 도는 동안에도 이전 연결의 요청(같은 sessionId)은 거절한다
+      expect(one.onRequest('session/request_permission', ours)).toEqual(cancelled)
+      expect(two.onRequest('session/request_permission', ours)).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' }
+      })
+      runner.dispose()
+      await turn
+    })
 
     it('does not report a start whose adapter exited as session/new answered', async () => {
       const fake: ReturnType<typeof scripted> = scripted(() => fake.proc.emit('exit', 1, null))
