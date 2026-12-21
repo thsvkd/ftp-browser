@@ -12,15 +12,18 @@ import { TransferPanel } from '@renderer/components/activity/TransferPanel'
 import { ShelfDock } from '@renderer/components/shelf/ShelfDock'
 import { SettingsDialog } from '@renderer/components/settings/SettingsDialog'
 import { AgentActivityIndicator } from './AgentActivityIndicator'
+import { AgentFloating } from '@renderer/components/agent/AgentFloating'
 import { useThumbnailListener } from '@renderer/hooks/useThumbnailListener'
 import { useLocalThumbnailListener } from '@renderer/hooks/useLocalThumbnailListener'
 import { useUpdateListener } from '@renderer/hooks/useUpdateListener'
 import { useElementWidth } from '@renderer/hooks/useElementWidth'
 import { useAgentSync } from '@renderer/hooks/useAgentSync'
+import { useAgentUiContext } from '@renderer/hooks/useAgentUiContext'
 import { useConnectionStatus } from '@renderer/hooks/useConnectionStatus'
 import { dropShelf, reloadActiveTab } from '@renderer/lib/sendItems'
 import { useTabsStore } from '@renderer/stores/useTabsStore'
 import { useLayoutStore } from '@renderer/stores/useLayoutStore'
+import { connectAgentBridge, toggleAgent } from '@renderer/stores/useAgentStore'
 import { currentPlatform } from '@renderer/lib/platform'
 import { matchPaneShortcut } from '@renderer/lib/sidebarLayout'
 import type { IpcResult } from '@shared/types/ipc'
@@ -52,6 +55,8 @@ export function AppShell(): React.JSX.Element {
   useLocalThumbnailListener()
   useUpdateListener()
   useAgentSync()
+  useAgentUiContext()
+  useEffect(connectAgentBridge, [])
   useConnectionStatus()
 
   // 시작 화면은 홈 폴더의 로컬 탭 하나다(D23).
@@ -114,6 +119,8 @@ export function AppShell(): React.JSX.Element {
       // 선반이 레일을 떠난 뒤(F8): 이 단축키와 툴바 details 버튼은 오른쪽 정보 패널을 켜고 끈다.
       else if (e.altKey && e.shiftKey && key === 'p')
         run = () => useLayoutStore.getState().toggle('right')
+      // 에이전트 패널 열기/닫기. macOS ⌥A의 key는 å라 code로 본다.
+      else if (e.altKey && e.shiftKey && e.code === 'KeyA') run = toggleAgent
       else if (ctrl && (key === 'l' || key === 'f') && tab) {
         // 목록이 가진 동작(경로 입력, 찾기 칸)을 목록에 넘긴다.
         const list = document.getElementById(`explorer-list-${tab.id}`)
@@ -160,6 +167,7 @@ export function AppShell(): React.JSX.Element {
       <TransferPanel />
       <ConflictSheet />
       <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <AgentFloating />
       <AgentActivityIndicator />
     </div>
   )
