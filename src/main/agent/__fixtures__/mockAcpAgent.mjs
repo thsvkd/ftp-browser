@@ -66,8 +66,6 @@ const app = agent()
     log({ method: 'session/new', params })
     if (scenario === 'auth-new') throw RequestError.authRequired()
     if (scenario === 'slow-new') await new Promise((resolve) => setTimeout(resolve, 400))
-    // 답을 보낸 직후 프로세스가 끝난다(응답과 종료가 맞붙는 경쟁)
-    if (scenario === 'new-exit') setTimeout(() => process.exit(0), 0)
     return { sessionId: 's1' }
   })
   .onNotification('session/cancel', ({ params }) => {
