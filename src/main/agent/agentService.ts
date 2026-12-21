@@ -1,4 +1,4 @@
-import { codexHome, createAcpRunner, type AgentProvider, type RunnerEvent } from './AcpRunner'
+import { createAcpRunner, ensureCodexHome, type AgentProvider, type RunnerEvent } from './AcpRunner'
 import { createCliAuth, type LoginState } from './cliAuth'
 import { locateCli, type CliName } from './cliLocator'
 
@@ -24,9 +24,10 @@ export function createAgentService(deps: AgentServiceDeps): {
 } {
   const locate = deps.locate ?? ((name: CliName) => locateCli(name))
   const auth = deps.auth ?? createCliAuth()
-  const home = codexHome(deps.userDataDir)
   const statusOf = (provider: AgentProvider, cli: string): Promise<LoginState> =>
-    provider === 'claude' ? auth.claudeStatus(cli) : auth.codexStatus(cli, home)
+    provider === 'claude'
+      ? auth.claudeStatus(cli)
+      : auth.codexStatus(cli, ensureCodexHome(deps.userDataDir))
   const runners = new Map<AgentProvider, Runner>()
 
   const stopApp = (): void => {
@@ -58,7 +59,9 @@ export function createAgentService(deps: AgentServiceDeps): {
     async login(provider, opts) {
       const cli = locate(provider)
       if (!cli) return 'unknown'
-      return provider === 'claude' ? auth.claudeLogin(cli) : auth.codexLogin(cli, home, opts)
+      return provider === 'claude'
+        ? auth.claudeLogin(cli)
+        : auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), opts)
     },
     stopApp,
     dispose() {

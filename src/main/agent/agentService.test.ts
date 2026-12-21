@@ -1,11 +1,23 @@
-import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
 import { createAgentService } from './agentService'
-import type { LoginState } from './cliAuth'
+import { createCliAuth, type LoginState } from './cliAuth'
 
-function make(): {
+const tmpDirs: string[] = []
+const tmp = (): string => {
+  const d = mkdtempSync(join(tmpdir(), 'ftpb-svc-'))
+  tmpDirs.push(d)
+  return d
+}
+afterEach(() => {
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true })
+})
+
+function make(userDataDir = tmp()): {
   service: ReturnType<typeof createAgentService>
+  userDataDir: string
   calls: string[]
   auth: Parameters<typeof createAgentService>[0]['auth'] & object
 } {
@@ -17,7 +29,7 @@ function make(): {
     codexLogin: vi.fn(async (): Promise<LoginState> => 'logged-in')
   }
   const service = createAgentService({
-    userDataDir: '/data',
+    userDataDir,
     acquireMcp: async () => ({ url: 'http://x/mcp', token: 't' }),
     activity: { stop: () => calls.push('activity.stop') },
     gate: { cancelAll: () => calls.push('gate.cancelAll') },
@@ -25,7 +37,7 @@ function make(): {
     auth,
     onEvent: () => undefined
   })
-  return { service, calls, auth }
+  return { service, userDataDir, calls, auth }
 }
 
 describe('agentService', () => {
@@ -44,18 +56,22 @@ describe('agentService', () => {
 
   // covers: Test-1422, Test-1434
   it('logs in through the CLI of the provider, Codex in the app-private home', async () => {
-    const { service, auth } = make()
+    const { service, userDataDir, auth } = make()
     expect(await service.login('claude')).toBe('logged-in')
     expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude')
     await service.login('codex', { deviceAuth: true })
-    expect(auth.codexLogin).toHaveBeenCalledWith('/bin/codex', join('/data', 'agent', 'codex'), {
-      deviceAuth: true
-    })
+    expect(auth.codexLogin).toHaveBeenCalledWith(
+      '/bin/codex',
+      join(userDataDir, 'agent', 'codex'),
+      {
+        deviceAuth: true
+      }
+    )
   })
 
   it('answers "unknown" without a CLI instead of failing', async () => {
     const service = createAgentService({
-      userDataDir: '/data',
+      userDataDir: tmp(),
       acquireMcp: async () => ({ url: '', token: '' }),
       activity: { stop: () => undefined },
       gate: { cancelAll: () => undefined },
@@ -93,5 +109,36 @@ describe('agentService wiring', () => {
   it('main closes the agent service when the app quits', () => {
     const main = readFileSync(join(__dirname, '..', 'index.ts'), 'utf-8')
     expect(main).toMatch(/will-quit[\s\S]*agentService\.dispose\(\)/)
+  })
+})
+
+describe('agentService Codex home', () => {
+  // covers: Test-1545
+  it('creates the private home and config.toml before status and login, so a fresh install reads logged-out', async () => {
+    const userData = tmp()
+    const home = join(userData, 'agent', 'codex')
+    const seen: boolean[] = []
+    // 실제 CLI는 CODEX_HOME 폴더가 없으면 로그인 문구 대신 이 오류로 실패한다
+    const auth = createCliAuth(async (_file, args, opts) => {
+      const exists = existsSync(join(opts?.env?.CODEX_HOME ?? '', 'config.toml'))
+      if (args[1] !== 'status') seen.push(exists)
+      return exists
+        ? { code: 1, stdout: '', stderr: 'Not logged in\n' }
+        : { code: 1, stdout: '', stderr: 'CODEX_HOME points to x, but that path does not exist' }
+    })
+    const service = createAgentService({
+      userDataDir: userData,
+      acquireMcp: async () => ({ url: '', token: '' }),
+      activity: { stop: () => undefined },
+      gate: { cancelAll: () => undefined },
+      locate: (name) => `/bin/${name}`,
+      auth,
+      onEvent: () => undefined
+    })
+    expect(await service.status('codex')).toBe('logged-out')
+    expect(existsSync(home)).toBe(true)
+    rmSync(join(userData, 'agent'), { recursive: true })
+    await service.login('codex')
+    expect(seen).toEqual([true])
   })
 })

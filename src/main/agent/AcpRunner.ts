@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'child_process'
-import { mkdirSync } from 'fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { Readable, Writable } from 'stream'
@@ -58,8 +58,12 @@ const CANCEL_GRACE_MS = 10_000
 const CLAUDE_META = {
   claudeCode: { options: { tools: [], settingSources: [], allowDangerouslySkipPermissions: false } }
 }
-/** B17: 셸·플러그인·앱·브라우저·컴퓨터 사용·훅을 끈다. */
-const CODEX_CONFIG = JSON.stringify({
+/**
+ * B17: 셸·플러그인·앱·브라우저·컴퓨터 사용·훅·이미지 읽기·하위 에이전트·웹 검색을 끈다. 한 곳에서 만들어
+ * `CODEX_CONFIG`(세션 설정)와 `config.toml`(제목 생성 같은 세션 밖 스레드)이 같은 값을 쓴다.
+ */
+const CODEX_SETTINGS: Record<string, string | Record<string, boolean>> = {
+  web_search: 'disabled',
   features: {
     shell_tool: false,
     plugins: false,
@@ -73,11 +77,34 @@ const CODEX_CONFIG = JSON.stringify({
     goals: false,
     image_generation: false
   },
-  web_search: 'disabled'
-})
+  // gpt-6.3-astra처럼 `multi_agent: false`가 듣지 않는 모델의 하위 에이전트 도구도 뺀다
+  agents: { enabled: false }
+}
+const CODEX_CONFIG = JSON.stringify(CODEX_SETTINGS)
 
 export function codexHome(userDataDir: string): string {
   return join(userDataDir, 'agent', 'codex')
+}
+
+/**
+ * 전용 `CODEX_HOME`을 만들고(없으면 `codex login status`도 실패한다) 끄는 설정을 `config.toml`에 쓴다. 시작할 때마다
+ * 덮어쓴다. 제목 생성기는 세션 설정 없이 스레드를 열어 `CODEX_CONFIG`가 닿지 않기 때문이다.
+ */
+export function ensureCodexHome(userDataDir: string): string {
+  const home = codexHome(userDataDir)
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  const line = ([k, v]: [string, unknown]): string => `${k} = ${JSON.stringify(v)}`
+  const entries = Object.entries(CODEX_SETTINGS)
+  const tables = entries.filter(([, v]) => typeof v === 'object')
+  const toml = [
+    '# FTP Browser가 시작할 때마다 다시 쓴다. 고쳐도 덮어쓴다.',
+    ...entries.filter(([, v]) => typeof v !== 'object').map(line),
+    ...tables.flatMap(([k, v]) => [`[${k}]`, ...Object.entries(v).map(line)])
+  ]
+  const file = join(home, 'config.toml')
+  writeFileSync(file, toml.join('\n') + '\n', { mode: 0o600 })
+  chmodSync(file, 0o600) // 이미 있던 파일은 `mode`가 먹지 않는다
+  return home
 }
 
 export function buildLaunch(
@@ -194,7 +221,7 @@ export function createAcpRunner(deps: RunnerDeps): {
       const launch = buildLaunch(provider, cli, deps.userDataDir)
       // 로그인 정보가 들어가는 폴더라 다른 사용자가 읽지 못하게 한다
       mkdirSync(launch.cwd, { recursive: true, mode: 0o700 })
-      if (provider === 'codex') mkdirSync(launch.env.CODEX_HOME, { recursive: true, mode: 0o700 })
+      if (provider === 'codex') ensureCodexHome(deps.userDataDir)
       const mcp = await deps.mcp()
       const sdk = await (deps.loadSdk ?? (() => import('@agentclientprotocol/sdk')))()
       if (disposed) return startFailed()

@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawn, type ChildProcess } from 'child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { fileURLToPath } from 'url'
@@ -37,6 +45,21 @@ afterEach(() => {
   for (const r of runners) r.dispose()
   rmSync(dir, { recursive: true, force: true })
 })
+
+/** config.toml의 최상위 값과 한 단계 표만 읽는다(값은 JSON 문법과 같다) */
+function parseToml(text: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  let table = out
+  for (const line of text.split('\n').filter((l) => l.trim() && !l.startsWith('#'))) {
+    const head = /^\[(\w+)\]$/.exec(line)
+    if (head) table = out[head[1]] = {}
+    else {
+      const [key, value] = line.split(' = ')
+      table[key] = JSON.parse(value)
+    }
+  }
+  return out
+}
 
 interface MockEntry {
   method: string
@@ -261,7 +284,8 @@ describe('Codex launch', () => {
     expect(env.INITIAL_AGENT_MODE).toBe('read-only')
     expect(env.CODEX_PATH).toBe('/bin/codex')
     expect(JSON.parse(env.CODEX_CONFIG)).toEqual({
-      // 모델이 쓸 수 있는 도구는 우리 MCP 서버뿐이어야 한다(B17). 이미지 읽기와 웹 검색도 끈다.
+      // 모델이 쓸 수 있는 도구는 우리 MCP 도구, MCP 리소스 도구, 승인 요청으로 막히는 apply_patch뿐이다(B17).
+      // 이미지 읽기, 웹 검색, 하위 에이전트도 끈다.
       features: {
         shell_tool: false,
         plugins: false,
@@ -274,10 +298,23 @@ describe('Codex launch', () => {
         goals: false,
         image_generation: false
       },
-      web_search: 'disabled'
+      web_search: 'disabled',
+      agents: { enabled: false }
     })
     expect(JSON.stringify(launches[0])).not.toContain('.codex')
     expect(first('session/new')?.params._meta).toBeUndefined()
+  })
+
+  // covers: Test-1543
+  it('writes the same switches to the private config.toml on every start', async () => {
+    const file = join(dir, 'agent', 'codex', 'config.toml')
+    mkdirSync(join(dir, 'agent', 'codex'), { recursive: true })
+    writeFileSync(file, 'web_search = "live"\n')
+    const { runner, launches } = make({ provider: 'codex' })
+    await runner.start()
+    // 제목 생성 스레드는 CODEX_CONFIG를 받지 못하므로 이 파일이 같은 값을 줘야 한다
+    expect(parseToml(readFileSync(file, 'utf-8'))).toEqual(JSON.parse(launches[0].env.CODEX_CONFIG))
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o077).toBe(0)
   })
 
   it('keeps the Claude launch away from Codex variables', () => {
