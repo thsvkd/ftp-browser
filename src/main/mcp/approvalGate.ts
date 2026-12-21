@@ -307,6 +307,22 @@ export function createApprovalGate(
     }
   }
 
+  function pinJobIds(call: GateCall, ids: string[]): string[] {
+    try {
+      const all = call.deps.transfers.getAll()
+      return [
+        ...new Set(
+          ids.flatMap((id) => {
+            const hit = all.filter((j) => j.id === id || j.batchId === id).map((j) => j.id)
+            return hit.length > 0 ? hit : [id]
+          })
+        )
+      ]
+    } catch {
+      return ids
+    }
+  }
+
   function requestOf(call: GateCall, risk: Risk): ApprovalRequest {
     const { input } = call
     const jobIds = strings(input.ids)
@@ -328,7 +344,7 @@ export function createApprovalGate(
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(jobIds.length > 0 ? { jobIds } : {}),
-      ...(jobs.length > 0 ? { jobs } : {}),
+      ...(jobs.length > 0 ? { jobs: jobs.slice(0, MAX_PATHS) } : {}),
       irreversible: risk === 'delete',
       canAllowSession:
         risk !== 'delete' &&
@@ -434,6 +450,8 @@ export function createApprovalGate(
       for (const key of call.pinKeys ?? [])
         input[key] = peekSession(call.deps, input[key] as string).key
     }
+    // 묶음 id는 카드가 보인 작업들로 풀어 묶는다: 승인을 기다리는 사이 묶음에 작업이 늘어도 보지 않은 작업은 실행되지 않는다
+    if (Array.isArray(input.ids)) input.ids = pinJobIds(call, strings(input.ids))
     const pinned = { ...call, input }
     const server = typeof input.server === 'string' ? input.server : 'local'
     // 재시도·취소 호출은 서버를 입력에 담지 않고 작업이 가리킨다

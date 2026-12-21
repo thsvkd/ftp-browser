@@ -908,6 +908,36 @@ describe('approvalGate hardening', () => {
     await outcome
   })
 
+  // covers: Test-1514
+  it('runs a batch retry on the jobs the card showed, not on jobs that joined the batch later', async () => {
+    const jobs = [{ id: 'j1', batchId: 'b1', server: 'me@a.lan:21', remotePath: '/a/x' }]
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: ['b1', 'op-9'] }),
+      deps: { transfers: { getAll: () => jobs } } as never
+    })
+    await settle()
+    jobs.push({ id: 'j2', batchId: 'b1', server: 'me@c.lan:21', remotePath: '/c/y' })
+    gate.respond(last().id, 'allow')
+    expect((await retry).ids).toEqual(['j1', 'op-9'])
+  })
+
+  // covers: Test-1515
+  it('limits the jobs listed on a card like the paths', async () => {
+    const jobs = Array.from({ length: 80 }, (_, i) => ({
+      id: `j${i}`,
+      server: 'me@a.lan:21',
+      remotePath: `/a/${i}`
+    }))
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: jobs.map((j) => j.id) }),
+      deps: { transfers: { getAll: () => jobs } } as never
+    })
+    await settle()
+    expect(last().jobs).toHaveLength(50)
+    gate.respond(last().id, 'deny')
+    await retry.catch(() => undefined)
+  })
+
   // covers: Test-1513
   it('escapes every default-ignorable character in a path', async () => {
     const pending = gate.authorize(
