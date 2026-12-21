@@ -24,10 +24,16 @@ export function createAgentService(deps: AgentServiceDeps): {
 } {
   const locate = deps.locate ?? ((name: CliName) => locateCli(name))
   const auth = deps.auth ?? createCliAuth()
-  const statusOf = (provider: AgentProvider, cli: string): Promise<LoginState> =>
-    provider === 'claude'
-      ? auth.claudeStatus(cli)
-      : auth.codexStatus(cli, ensureCodexHome(deps.userDataDir))
+  // 홈 폴더를 만들지 못하는 경우(읽기 전용, 디스크 가득 참 등)에도 거절하지 않고 알 수 없음으로 답한다
+  const statusOf = async (provider: AgentProvider, cli: string): Promise<LoginState> => {
+    try {
+      return provider === 'claude'
+        ? await auth.claudeStatus(cli)
+        : await auth.codexStatus(cli, ensureCodexHome(deps.userDataDir))
+    } catch {
+      return 'unknown'
+    }
+  }
   const runners = new Map<AgentProvider, Runner>()
 
   const stopApp = (): void => {
@@ -60,14 +66,19 @@ export function createAgentService(deps: AgentServiceDeps): {
       const cli = locate(provider)
       if (!cli) return 'unknown'
       const onLine = (line: string): void => deps.onEvent(provider, { type: 'login-output', line })
-      return provider === 'claude'
-        ? auth.claudeLogin(cli, onLine)
-        : auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), { ...opts, onLine })
+      try {
+        return provider === 'claude'
+          ? await auth.claudeLogin(cli, onLine)
+          : await auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), { ...opts, onLine })
+      } catch {
+        return 'unknown'
+      }
     },
     stopApp,
     dispose() {
       for (const r of runners.values()) r.dispose()
       runners.clear()
+      deps.gate.cancelAll()
     }
   }
 }

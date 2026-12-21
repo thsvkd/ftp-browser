@@ -6,9 +6,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync
 } from 'fs'
 import { tmpdir } from 'os'
@@ -18,6 +20,7 @@ import {
   adapterEnv,
   buildLaunch,
   createAcpRunner,
+  ensureCodexHome,
   spawnAdapterProcess,
   type AdapterLaunch,
   type AgentProvider,
@@ -104,6 +107,7 @@ interface Opts {
   mcpDelayMs?: number
   statusDelayMs?: number
   killGraceMs?: number
+  statusError?: boolean
   spawnAdapter?: (launch: AdapterLaunch) => ChildProcess
   loadSdk?: RunnerDeps['loadSdk']
 }
@@ -128,6 +132,7 @@ function make(o: Opts = {}): Made {
     return MCP
   })
   const status = vi.fn(async () => {
+    if (o.statusError) throw new Error('status blew up')
     if (o.statusDelayMs) await new Promise((r) => setTimeout(r, o.statusDelayMs))
     return o.login ?? 'logged-in'
   })
@@ -280,6 +285,23 @@ describe('AcpRunner stop', () => {
     expect(onStop).toHaveBeenCalledTimes(1)
   })
 
+  // covers: Test-1563
+  it('ends the waiting approval cards when the adapter dies mid-turn, and only then', async () => {
+    const onStop = vi.fn()
+    const { runner, procs } = make({ scenario: 'wait-cancel', onStop })
+    await runner.start()
+    const turn = runner.send('long job')
+    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    procs[0].kill()
+    expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
+    expect(onStop).toHaveBeenCalledTimes(1)
+    const idle = vi.fn()
+    const second = make({ onStop: idle })
+    await second.runner.start()
+    second.runner.dispose()
+    expect(idle).not.toHaveBeenCalled()
+  })
+
   it('dispose() ends the adapter process', async () => {
     const { runner, events } = make()
     await runner.start()
@@ -330,6 +352,47 @@ describe('Codex launch', () => {
     // 제목 생성 스레드는 CODEX_CONFIG를 받지 못하므로 이 파일이 같은 값을 줘야 한다
     expect(parseToml(readFileSync(file, 'utf-8'))).toEqual(JSON.parse(launches[0].env.CODEX_CONFIG))
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o077).toBe(0)
+  })
+
+  // covers: Test-1561
+  it('replaces config.toml by renaming a finished file, so a reader never sees a partial one', () => {
+    const home = join(dir, 'agent', 'codex')
+    const file = join(home, 'config.toml')
+    mkdirSync(home, { recursive: true })
+    const target = join(dir, 'elsewhere.toml')
+    writeFileSync(target, 'keep = 1\n')
+    symlinkSync(target, file)
+    ensureCodexHome(dir)
+    // 링크 대상은 그대로이고 링크가 일반 파일로 바뀐다
+    expect(readFileSync(target, 'utf-8')).toBe('keep = 1\n')
+    expect(statSync(file).isFile()).toBe(true)
+    expect(parseToml(readFileSync(file, 'utf-8')).web_search).toBe('disabled')
+    const before = statSync(file).ino
+    ensureCodexHome(dir)
+    expect(statSync(file).ino).not.toBe(before)
+    expect(readdirSync(home)).toEqual(['config.toml'])
+  })
+
+  // covers: Test-1562
+  it('refuses a symlinked CODEX_HOME so nothing is written outside it', () => {
+    const outside = join(dir, 'outside')
+    mkdirSync(outside)
+    mkdirSync(join(dir, 'agent'))
+    symlinkSync(outside, join(dir, 'agent', 'codex'))
+    expect(() => ensureCodexHome(dir)).toThrow(/symbolic link/)
+    expect(readdirSync(outside)).toEqual([])
+  })
+
+  // covers: Test-1555
+  it('answers START_FAILED instead of rejecting when the status check or the Codex home fails', async () => {
+    expect(await make({ statusError: true }).runner.start()).toMatchObject({
+      ok: false,
+      code: 'START_FAILED'
+    })
+    mkdirSync(join(dir, 'agent', 'codex', 'config.toml'), { recursive: true })
+    const { runner, spawnAdapter } = make({ provider: 'codex' })
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
   })
 
   it('keeps the Claude launch away from Codex variables', () => {

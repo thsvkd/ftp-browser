@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { createAgentService } from './agentService'
@@ -146,6 +146,27 @@ describe('agentService Codex home', () => {
     rmSync(join(userData, 'agent'), { recursive: true })
     await service.login('codex')
     expect(seen).toEqual([true])
+  })
+})
+
+describe('agentService Codex home failure', () => {
+  // covers: Test-1556
+  it('answers unknown for status and login instead of rejecting when the Codex home cannot be written', async () => {
+    const { service, userDataDir, auth } = make()
+    // config.toml 자리에 폴더가 있으면 파일을 놓을 수 없다
+    mkdirSync(join(userDataDir, 'agent', 'codex', 'config.toml'), { recursive: true })
+    expect(await service.status('codex')).toBe('unknown')
+    expect(await service.login('codex')).toBe('unknown')
+    expect(await service.runner('codex').start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(auth.codexStatus).not.toHaveBeenCalled()
+    expect(auth.codexLogin).not.toHaveBeenCalled()
+  })
+
+  // covers: Test-1564
+  it('dispose() also closes the waiting approval cards', () => {
+    const { service, calls } = make()
+    service.dispose()
+    expect(calls).toContain('gate.cancelAll')
   })
 })
 

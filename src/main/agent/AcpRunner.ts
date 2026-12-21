@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'fs'
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { Readable, Writable } from 'stream'
@@ -93,11 +93,14 @@ export function codexHome(userDataDir: string): string {
 
 /**
  * 전용 `CODEX_HOME`을 만들고(없으면 `codex login status`도 실패한다) 끄는 설정을 `config.toml`에 쓴다. 시작할 때마다
- * 덮어쓴다. 제목 생성기는 세션 설정 없이 스레드를 열어 `CODEX_CONFIG`가 닿지 않기 때문이다.
+ * 덮어쓴다. 제목 생성기는 세션 설정 없이 스레드를 열어 `CODEX_CONFIG`가 닿지 않기 때문이다. 어댑터가 읽는 순간과
+ * 겹쳐도 빈 파일이나 잘린 파일이 보이지 않게 같은 폴더의 임시 파일을 `rename`으로 바꿔 넣는다(`config.toml`이
+ * 링크였으면 링크가 바뀌고 대상은 그대로다). 홈 폴더가 링크면 홈 밖에 쓰게 되므로 던진다.
  */
 export function ensureCodexHome(userDataDir: string): string {
   const home = codexHome(userDataDir)
   mkdirSync(home, { recursive: true, mode: 0o700 })
+  if (lstatSync(home).isSymbolicLink()) throw new Error(`${home} is a symbolic link.`)
   const line = ([k, v]: [string, unknown]): string => `${k} = ${JSON.stringify(v)}`
   const entries = Object.entries(CODEX_SETTINGS)
   const tables = entries.filter(([, v]) => typeof v === 'object')
@@ -107,8 +110,15 @@ export function ensureCodexHome(userDataDir: string): string {
     ...tables.flatMap(([k, v]) => [`[${k}]`, ...Object.entries(v).map(line)])
   ]
   const file = join(home, 'config.toml')
-  writeFileSync(file, toml.join('\n') + '\n', { mode: 0o600 })
-  chmodSync(file, 0o600) // 이미 있던 파일은 `mode`가 먹지 않는다
+  const tmp = `${file}.${process.pid}.tmp`
+  rmSync(tmp, { force: true })
+  writeFileSync(tmp, toml.join('\n') + '\n', { mode: 0o600, flag: 'wx' })
+  try {
+    renameSync(tmp, file)
+  } catch (e) {
+    rmSync(tmp, { force: true })
+    throw e
+  }
   return home
 }
 
@@ -195,7 +205,10 @@ export function createAcpRunner(deps: RunnerDeps): {
     // SIGTERM을 무시하는 프로세스가 남지 않게 한다
     // (이미 끝난 프로세스에는 Node가 신호를 보내지 않는다)
     if (p) setTimeout(() => p.kill('SIGKILL'), deps.killGraceMs ?? KILL_GRACE_MS).unref()
+    const turnOpen = abortTurn !== null
     abortTurn?.(new Error('The agent stopped.'))
+    // 끝난 턴의 승인 카드가 남지 않게 한다(어댑터가 남긴 자식이 연결을 붙들고 있을 수 있다)
+    if (turnOpen) deps.onStop()
     if (p) onEvent({ type: 'state', state: 'stopped' })
   }
   const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
@@ -218,7 +231,12 @@ export function createAcpRunner(deps: RunnerDeps): {
         message: `The ${cliName} CLI was not found. Install it, sign in, and try again.`
       }
     }
-    const loginState = await deps.status(cli)
+    let loginState: LoginState
+    try {
+      loginState = await deps.status(cli)
+    } catch (e) {
+      return { ok: false, code: 'START_FAILED', message: messageOf(e) }
+    }
     if (disposed) return startFailed()
     if (loginState === 'logged-out') {
       onEvent({ type: 'state', state: 'login-required' })
