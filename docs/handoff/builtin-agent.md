@@ -71,6 +71,8 @@
 
 **9차에서 low로 넘긴 한계.** 정규화가 서로 다른 폴더를 같은 허용 폴더로 보는 경우는 Linux(ext4)에서 NFC `café`와 NFD `café`가 별개 폴더인 사례가 더해진다(대소문자를 구분하는 APFS와 같은 한계로, inode 기반 비교로 바꾸지 않았다). Windows에서 탭 폴더로 등록된 UNC 경로는 `roots()`가 `realpath`할 수 있으므로, 단계 4에서 탭 위치를 받을 때 UNC와 장치 경로를 먼저 거절한다. 보호 구역 밖의 `proj/.ssh/` 같은 폴더는 목록 조회에서 파일 이름과 크기가 보인다(내용은 읽히지 않는다). 비밀 이름 목록 밖의 자격 증명 파일(`.gem/credentials`, `.m2/settings.xml`, `.config/gcloud/credentials.db`, `.jj/repo/store/git/config`)은 알려진 한계다. 목록에 `.yarnrc.yml`, `.terraformrc`, `.lfsconfig`, `hgrc`는 더했다(Test-1483).
 
+**단계 1 종료 때 low로 넘긴 한계.** `.git` 접미사가 없는 베어 저장소는 `HEAD`와 `objects`가 함께 있을 때만 `config`를 비밀로 보는 휴리스틱이다. 그래서 `HEAD`를 다른 이름으로 옮긴 뒤 `config`를 읽는 방법과, 저장소 루트에 `objects`가 없는 연결 작업 트리의 `mirror/worktrees/wt/config.worktree`는 막지 못한다. 쓰기 보호도 `.git` 접미사만 보므로 접미사 없는 베어 저장소의 `hooks/`에는 복사와 다운로드가 가능하다(다운로드한 파일은 실행 비트가 없고 에이전트에게 로컬 chmod가 없어 실행 가능한 훅을 만들기는 어렵다). `local_delete`로 상위 폴더를 지우면 그 안의 `.git`과 `.env`도 함께 지워진다. 이는 비밀 유출이 아니라 삭제 등급 승인의 문제이므로 단계 2의 승인 카드에서 다룬다. 5,000개를 넘는 폴더는 이름 변경이 거절되고 `readdir`은 폴더 전체를 먼저 읽는다. `.yarnrc`(v1)는 비밀 이름 목록에 없다.
+
 ## 2. 기각한 대안
 
 - **직접 OAuth 구현**: Anthropic 약관상 불가. 앱이 토큰을 다루는 순간 "자격 증명을 수집·저장"하게 된다.
