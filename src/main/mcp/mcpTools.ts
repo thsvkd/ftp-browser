@@ -146,6 +146,9 @@ const NEXT: Record<string, string> = {
   BUSY: 'Wait for the running jobs with wait_for_jobs (the user can cancel them in the app).',
   AMBIGUOUS: 'Pass server with one of the user@host:port keys listed.',
   STOPPED_BY_USER: 'Do not retry; tell the user and wait for instructions.',
+  TIMEOUT:
+    'Do not retry; the user did not answer in time. Tell the user and wait for instructions.',
+  CANCELLED: 'The call was cancelled before it ran. Send it again only if it is still needed.',
   TOO_MANY_PENDING: 'Wait until the user has answered the waiting actions, then try again.',
   DENIED_BY_USER:
     'Do not retry the same action; tell the user it was declined and ask what to do instead.',
@@ -922,6 +925,9 @@ const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
  * 호출이 취소되지만, 그쪽이 안전하다(호출은 다시 하면 되고 카드가 남아 실행되는 것보다 낫다).
  */
 const waiting = new Map<string, Set<AbortController>>()
+// 숫자 1과 문자열 "1"은 다른 호출이다
+const waitKey = (id: unknown): string => `${typeof id}:${String(id)}`
+export const waitingCount = (): number => waiting.size
 
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */
 export function createMcpToolServer(deps: McpToolDeps): McpServer {
@@ -935,7 +941,9 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
   if (gate) {
     server.server.setNotificationHandler('notifications/cancelled', (note) => {
       const { requestId } = note.params
-      for (const pending of waiting.get(String(requestId)) ?? []) pending.abort()
+      // id가 없는 알림은 어느 호출도 가리키지 않는다
+      if (requestId === undefined || requestId === null) return
+      for (const pending of waiting.get(waitKey(requestId)) ?? []) pending.abort()
     })
   }
   for (const def of TOOLS) {
@@ -971,7 +979,7 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
             else source?.addEventListener('abort', () => cancelled.abort(), { once: true })
           }
           if (gate) {
-            const key = String(ctx.mcpReq.id)
+            const key = waitKey(ctx.mcpReq.id)
             waiting.set(key, (waiting.get(key) ?? new Set()).add(cancelled))
           }
           // 내장 에이전트의 호출은 승인이 날 때까지 도구를 시작하지 않는다. 승인된 입력은 서버를 묶은 것이다.
@@ -1005,7 +1013,7 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
           const { code, message } = err instanceof ops.AgentError ? err : classifyError(err)
           return codedError(code, message)
         } finally {
-          const key = String(ctx.mcpReq.id)
+          const key = waitKey(ctx.mcpReq.id)
           waiting.get(key)?.delete(cancelled)
           if (waiting.get(key)?.size === 0) waiting.delete(key)
           call?.end()

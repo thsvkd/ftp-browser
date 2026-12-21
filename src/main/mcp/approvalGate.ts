@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { homedir } from 'os'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import { connKey } from '@shared/connKey'
@@ -138,11 +139,16 @@ function affectedDirs(tool: string, input: Record<string, unknown>, mod: typeof 
   return PATH_KEYS.flatMap((key) => strings(input[key])).map((p) => mod.dirname(mod.normalize(p)))
 }
 
-/** 서버 간 복사가 읽는 폴더들 */
-const sourceDirs = (tool: string, input: Record<string, unknown>, mod: typeof path): string[] =>
-  tool === 'copy_between_servers'
-    ? strings(input.remotePaths).map((p) => mod.dirname(mod.normalize(p)))
-    : []
+/** 서버 간 복사와 업로드가 읽는 폴더들. 세션 허용이 보낼 원본 폴더도 묶는다: 원격 내용에 삽입된 지시로 다른 로컬 폴더를 올리지 못하게 한다 */
+const sourceDirs = (tool: string, input: Record<string, unknown>, mod: typeof path): string[] => {
+  const sources =
+    tool === 'copy_between_servers'
+      ? input.remotePaths
+      : tool === 'upload'
+        ? input.localPaths
+        : undefined
+  return strings(sources).map((p) => mod.dirname(mod.normalize(p)))
+}
 
 const under = (mod: typeof path, prefix: string, p: string): boolean => {
   const rel = mod.relative(prefix, p)
@@ -166,15 +172,20 @@ function sessionDir(
   return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
 }
 
-/** 서버 간 복사의 세션 허용이 가리킬 보내는 폴더: 폴더 하나, 루트가 아닐 때만 있다 */
+/** 세션 허용이 가리킬 보내는 폴더: 폴더 하나, 루트나 홈이 아닐 때만 있다 */
 function sessionSrcDir(
   tool: string,
   input: Record<string, unknown>,
   mod: typeof path
 ): string | undefined {
   const dirs = [...new Set(sourceDirs(tool, input, mod))]
-  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
+  const home = tool === 'upload' ? mod.normalize(homedir()) : undefined
+  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] && dirs[0] !== home
+    ? dirs[0]
+    : undefined
 }
+
+const needsSrc = (tool: string): boolean => tool === 'copy_between_servers' || tool === 'upload'
 
 /** 눈속임이 되는 문자: 제어·서식(방향 바꿈, 폭 없는 문자, 태그), 줄·문단 구분, 보이지 않는 채움 문자, 변이 선택자, ASCII 공백이 아닌 공백 */
 const UNSAFE =
@@ -195,6 +206,10 @@ const sourceOf = (input: Record<string, unknown>): string | undefined =>
 
 const stoppedError = (): AgentError =>
   new AgentError('STOPPED_BY_USER', 'The user stopped you in FTP Browser.')
+
+// 에이전트가 요청을 취소했거나 연결이 끊긴 것은 사용자의 중지가 아니다: 같은 요청 id를 쓰는 다른 클라이언트의 호출이 이렇게 끝날 수 있다
+const cancelledError = (): AgentError =>
+  new AgentError('CANCELLED', 'The call was cancelled before the user answered.')
 
 export interface ApprovalGate {
   policy(): Policy
@@ -230,10 +245,13 @@ export function createApprovalGate(
   /** 다운로드의 영향 폴더와 로컬 도구의 경로는 이 컴퓨터의 경로, 나머지는 원격 경로다 */
   const pathModule = (tool: string): typeof path =>
     tool.startsWith('local_') || tool === 'download' ? (options.localPath ?? path) : path.posix
+  /** 보내는 폴더의 경로: 업로드는 이 컴퓨터의 경로, 서버 간 복사는 원격 경로다 */
+  const srcModule = (tool: string): typeof path =>
+    tool === 'upload' ? (options.localPath ?? path) : path.posix
   let preset: Preset = store.get('agentPreset') === 'edit' ? 'edit' : 'all'
   let overrides = loadOverrides(store.get('agentOverrides'))
   const grants: Grant[] = []
-  type Closing = Answer | 'stopped' | 'disconnected' | 'expired'
+  type Closing = Answer | 'stopped' | 'cancelled' | 'disconnected' | 'expired'
   const pending = new Map<string, { request: ApprovalRequest; finish: (answer: Closing) => void }>()
   /** `cancelAll`이 불릴 때마다 오른다: 그 전에 시작한 호출은 재분류 중이었어도 끝난다 */
   let generation = 0
@@ -272,7 +290,9 @@ export function createApprovalGate(
         dirs.length > 0 &&
         dirs.every((dir) => under(mod, g.dir, dir)) &&
         (g.srcDir === undefined ||
-          sourceDirs(call.tool, call.input, mod).every((d) => under(mod, g.srcDir!, d)))
+          sourceDirs(call.tool, call.input, srcModule(call.tool)).every((d) =>
+            under(srcModule(call.tool), g.srcDir!, d)
+          ))
     )
   }
 
@@ -284,7 +304,7 @@ export function createApprovalGate(
         const saved = resolveServer(call.deps.db, server)
         return connKey(saved.host, saved.port, saved.username)
       } catch {
-        return String(server)
+        return show(String(server))
       }
     }
     return typeof server === 'string' ? server : undefined
@@ -343,15 +363,15 @@ export function createApprovalGate(
       paths: all.slice(0, MAX_PATHS).map(show),
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
       ...(mode !== undefined ? { mode } : {}),
-      ...(jobIds.length > 0 ? { jobIds } : {}),
+      ...(jobIds.length > 0 ? { jobIds: jobIds.map(show) } : {}),
       ...(jobs.length > 0 ? { jobs: jobs.slice(0, MAX_PATHS) } : {}),
       irreversible: risk === 'delete',
       canAllowSession:
         risk !== 'delete' &&
         overrides[risk] !== false &&
         sessionDir(call.tool, input, pathModule(call.tool)) !== undefined &&
-        (call.tool !== 'copy_between_servers' ||
-          sessionSrcDir(call.tool, input, pathModule(call.tool)) !== undefined)
+        (!needsSrc(call.tool) ||
+          sessionSrcDir(call.tool, input, srcModule(call.tool)) !== undefined)
     }
   }
 
@@ -374,14 +394,17 @@ export function createApprovalGate(
             type: 'closed',
             id,
             reason:
-              answer === 'stopped' || answer === 'expired' || answer === 'disconnected'
-                ? answer
-                : 'answered'
+              answer === 'stopped' || answer === 'cancelled'
+                ? 'stopped'
+                : answer === 'expired' || answer === 'disconnected'
+                  ? answer
+                  : 'answered'
           })
         } catch {
           // 카드가 닫힌 것을 알리지 못했을 뿐이다
         }
         if (answer === 'stopped') reject(stoppedError())
+        else if (answer === 'cancelled') reject(cancelledError())
         else if (answer === 'expired')
           reject(
             new AgentError('TIMEOUT', 'The user did not answer in time, so the request expired.')
@@ -394,7 +417,9 @@ export function createApprovalGate(
       }
       const timer = setTimeout(() => finish('expired'), CARD_EXPIRES_MS)
       pending.set(id, { request, finish })
-      halt?.catch(() => finish('stopped'))
+      halt?.catch((err: unknown) =>
+        finish(err instanceof AgentError && err.code === 'CANCELLED' ? 'cancelled' : 'stopped')
+      )
       try {
         emit({ type: 'request', request })
       } catch (err) {
@@ -427,14 +452,19 @@ export function createApprovalGate(
       call.stopped || call.signal
         ? new Promise<never>((_, reject) => {
             void call.stopped?.then(() => reject(stoppedError()))
-            if (call.signal?.aborted) reject(stoppedError())
-            call.signal?.addEventListener('abort', () => reject(stoppedError()), { once: true })
+            if (call.signal?.aborted) reject(cancelledError())
+            call.signal?.addEventListener('abort', () => reject(cancelledError()), { once: true })
           })
         : undefined
     halt?.catch(() => undefined)
     const race = <T>(work: Promise<T>): Promise<T> => (halt ? Promise.race([work, halt]) : work)
     const cancelled = (): boolean =>
       gen !== generation || call.signal?.aborted === true || flags.stopped
+    // 사용자의 중지(또는 에이전트 종료)와 에이전트 쪽 취소는 다른 오류로 끝난다
+    const endError = (): AgentError =>
+      call.signal?.aborted && !flags.stopped && gen === generation
+        ? cancelledError()
+        : stoppedError()
 
     const input = { ...call.input }
     if (call.pinRelay) {
@@ -466,7 +496,7 @@ export function createApprovalGate(
     let approved: Risk | undefined
     for (;;) {
       const risk = await race(call.classify(input))
-      if (cancelled()) throw stoppedError()
+      if (cancelled()) throw endError()
       if (dropped() !== startDrops) {
         throw new AgentError('NOT_CONNECTED', 'The connection closed while waiting for approval.')
       }
@@ -475,20 +505,19 @@ export function createApprovalGate(
         return input
       const answer = await ask(pinned, risk, halt)
       // 응답이 온 사이에 중지됐다면 허용을 남기지 않고 끝낸다
-      if (cancelled()) throw stoppedError()
+      if (cancelled()) throw endError()
       if (answer !== 'allow' && answer !== 'allow-session')
         throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
       approved = risk
       const mod = pathModule(call.tool)
       const dir = sessionDir(call.tool, input, mod)
-      const srcDir = sessionSrcDir(call.tool, input, mod)
-      const needsSrc = call.tool === 'copy_between_servers'
+      const srcDir = sessionSrcDir(call.tool, input, srcModule(call.tool))
       if (
         answer === 'allow-session' &&
         risk !== 'delete' &&
         overrides[risk] !== false &&
         dir !== undefined &&
-        (!needsSrc || srcDir !== undefined)
+        (!needsSrc(call.tool) || srcDir !== undefined)
       ) {
         flags.grants.push({ server, source: sourceOf(input), srcDir, dir, tool: call.tool, risk })
       }
@@ -562,7 +591,11 @@ export function createApprovalGate(
       void call.stopped?.then(() => (flags.stopped = true))
       const input = await decide(call, gen, flags)
       // 에이전트가 취소했거나 사용자가 중지했다면 도구를 시작하지 않고 허용도 남기지 않는다
-      if (call.signal?.aborted || flags.stopped || gen !== generation) throw stoppedError()
+      if (call.signal?.aborted || flags.stopped || gen !== generation) {
+        throw call.signal?.aborted && !flags.stopped && gen === generation
+          ? cancelledError()
+          : stoppedError()
+      }
       grants.push(...flags.grants)
       return input
     }

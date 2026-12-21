@@ -149,6 +149,49 @@ describe('McpService: a call the agent gave up on', () => {
     await Promise.all([a.close(), b.close(), second])
   })
 
+  // covers: Test-1517
+  it('ignores a cancel notification without a request id and tells the id 1 from "1"', async () => {
+    const post = (body: object): Promise<Response> =>
+      fetch(service.getState().url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${service.builtinToken()}`
+        },
+        body: JSON.stringify(body)
+      })
+    const cancel = (params: object): Promise<Response> =>
+      post({ jsonrpc: '2.0', method: 'notifications/cancelled', params })
+    const callAs = (id: string | number, path: string): Promise<unknown> =>
+      post({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name: 'create_directory', arguments: { path } }
+      }).then(
+        (r) => r.text(),
+        () => undefined
+      )
+    const running = [callAs('undefined', '/made'), callAs('null', '/made')]
+    await until(() => gate.pendingCount() === 2)
+    for (const params of [{}, { requestId: null }, { requestId: 1 }]) {
+      await cancel(params)
+    }
+    await new Promise((r) => setTimeout(r, 100))
+    expect(gate.pendingCount()).toBe(2)
+    const one = callAs('1', '/other')
+    await until(() => gate.pendingCount() === 3)
+    await cancel({ requestId: 1 }) // 숫자 1은 문자열 "1"의 호출이 아니다
+    await new Promise((r) => setTimeout(r, 100))
+    expect(gate.pendingCount()).toBe(3)
+    await cancel({ requestId: '1' })
+    await until(() => gate.pendingCount() === 2)
+    expect(gate.pendingCount()).toBe(2)
+    gate.cancelAll()
+    await Promise.all([...running, one])
+  })
+
   // covers: Test-1493
   it('still runs a call that was not cancelled once the user allows it', async () => {
     const client = await sdkClient()
