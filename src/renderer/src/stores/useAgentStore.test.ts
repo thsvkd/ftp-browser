@@ -609,7 +609,10 @@ describe('the first read after a reload', () => {
 describe('a message that is too long', () => {
   it('is turned down before it is sent, and what was typed stays in the box', async () => {
     // covers: Test-1646
-    await withApi({ 'agent:start': { ok: true }, 'agent:send': { ok: true, stopReason: 'end_turn' } })
+    await withApi({
+      'agent:start': { ok: true },
+      'agent:send': { ok: true, stopReason: 'end_turn' }
+    })
     const long = 'x'.repeat(MAX_SEND_CHARS + 1)
     store.setState({ draft: long })
     await store.getState().send(long)
