@@ -12,6 +12,7 @@ import { formatBytes } from '@renderer/lib/utils'
 import { installUpdate } from '@renderer/lib/installUpdate'
 import { LOCALES, useLocale, useT, type LanguageSetting, type MessageKey } from '@renderer/i18n'
 import { FileCategorySettings } from './FileCategorySettings'
+import { AgentSettings } from '@renderer/components/agent/AgentSettings'
 import type { IpcResult } from '@shared/types/ipc'
 import type { UpdateState } from '@shared/types/update'
 import type { McpState } from '@shared/types/mcp'
@@ -530,6 +531,8 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps): React.JS
               />
             </label>
           </section>
+
+          <AgentSettings />
 
           {/* Agent access (MCP) */}
           <section>

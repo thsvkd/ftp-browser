@@ -926,8 +926,10 @@ describe('SettingsDialog content sections', () => {
     expect(within(about).getByText('43.0.0')).not.toBeNull()
     expect(within(about).getByText('22.0.0')).not.toBeNull()
 
-    // 정보 섹션은 기존 채널 밖의 IPC를 하나도 쓰지 않는다(새 채널 0개).
+    // 정보 섹션은 기존 채널 밖의 IPC를 하나도 쓰지 않는다(새 채널 0개). 에이전트 절이 읽는 두 채널은 정보 섹션과 무관하다.
     const known = new Set([
+      'agent:status',
+      'agent:allowed-folders',
       'cache:getStats',
       'update:getState',
       'mcp:getState',
