@@ -336,6 +336,7 @@ export const fr = {
     'L’agent n’a pas pu démarrer. Vérifiez que son outil en ligne de commande fonctionne, puis réessayez.',
   'agent.error.NOT_RUNNING':
     'Aucune conversation n’est ouverte. Envoyez un message pour en commencer une nouvelle.',
+  'agent.error.TOO_LONG': 'Le message est trop long. Envoyez 100 000 caractères au maximum.',
   'agent.error.ERROR': 'L’agent s’est arrêté à cause d’une erreur. Renvoyez votre message.',
   'agent.error.CANCELLED': 'La requête a été annulée.',
   'agent.error.TIMEOUT': 'Une demande d’approbation a expiré faute de réponse dans le délai.',

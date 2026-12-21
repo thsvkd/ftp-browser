@@ -15,6 +15,7 @@ import {
   MAX_LOGIN_LINES,
   MAX_MESSAGES,
   MAX_MESSAGE_CHARS,
+  MAX_SEND_CHARS,
   connectAgentBridge,
   errorText,
   toggleAgent,
@@ -545,6 +546,54 @@ describe('the first read after a reload', () => {
     expect(store.getState().chat).toMatchObject({ state: 'running', running: true })
   })
 
+  it('does not let an idle state it read overwrite the conversation this window is already opening', async () => {
+    // covers: Test-1644
+    let snapshot: (v: unknown) => void = () => undefined
+    let started: (v: unknown) => void = () => undefined
+    let reads = 0
+    await withApi({
+      'agent:state': () =>
+        reads++ === 0
+          ? new Promise((resolve) => (snapshot = resolve))
+          : { provider: 'claude', state: 'ready', running: false },
+      'agent:start': () => new Promise((resolve) => (started = resolve)),
+      'agent:send': { ok: true, stopReason: 'end_turn' }
+    })
+    const sending = store.getState().send('hi')
+    await settle()
+    expect(store.getState().chat.state).toBe('starting')
+    // 시작하는 중에 새로 고침 때 보낸 조회의 낡은 "대화 없음" 답이 먼저 온다
+    snapshot({ provider: null, state: null, running: false })
+    await settle()
+    expect(store.getState().chat).toMatchObject({ provider: 'claude', state: 'starting' })
+    // 제공자 전환과 두 번째 시작은 아직 막혀 있다
+    await store.getState().chooseProvider('codex')
+    await store.getState().send('again')
+    expect(store.getState().provider).toBe('claude')
+    expect(api.calls('agent:start')).toEqual([['claude']])
+    started({ ok: true })
+    await sending
+    expect(api.calls('agent:send')).toEqual([['hi']])
+  })
+
+  it('stops remembering closed cards once the waiting ones have been read', async () => {
+    // covers: Test-1645
+    const remembered = vi.spyOn(Set.prototype, 'add')
+    const seen = (id: string): number => remembered.mock.calls.filter(([v]) => v === id).length
+    let snapshot: (v: unknown) => void = () => undefined
+    await withApi({
+      'agent:approval-pending': () => new Promise((resolve) => (snapshot = resolve))
+    })
+    api.emit('agent:approval', { type: 'closed', id: 'early', reason: 'answered' })
+    expect(seen('early')).toBe(1)
+    snapshot([])
+    await settle()
+    for (let i = 0; i < 50; i++)
+      api.emit('agent:approval', { type: 'closed', id: `late-${i}`, reason: 'answered' })
+    expect(seen('late-0') + seen('late-49')).toBe(0)
+    remembered.mockRestore()
+  })
+
   it('applies each answer as it arrives instead of waiting for the slowest one', async () => {
     // covers: Test-1630
     await withApi({
@@ -554,6 +603,23 @@ describe('the first read after a reload', () => {
     })
     expect(store.getState().policy.preset).toBe('edit')
     expect(store.getState().approvals.map((a) => a.id)).toEqual(['old'])
+  })
+})
+
+describe('a message that is too long', () => {
+  it('is turned down before it is sent, and what was typed stays in the box', async () => {
+    // covers: Test-1646
+    await withApi({ 'agent:start': { ok: true }, 'agent:send': { ok: true, stopReason: 'end_turn' } })
+    const long = 'x'.repeat(MAX_SEND_CHARS + 1)
+    store.setState({ draft: long })
+    await store.getState().send(long)
+    expect(api.calls('agent:start')).toEqual([])
+    expect(api.calls('agent:send')).toEqual([])
+    expect(store.getState().draft).toBe(long)
+    expect(store.getState().messages).toHaveLength(1)
+    expect(text()[0]).toBe(en['agent.error.TOO_LONG'])
+    await store.getState().send('x'.repeat(MAX_SEND_CHARS))
+    expect(api.calls('agent:start')).toEqual([['claude']])
   })
 })
 

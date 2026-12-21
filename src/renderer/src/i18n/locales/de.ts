@@ -336,6 +336,7 @@ export const de = {
     'Der Agent konnte nicht gestartet werden. Prüfen Sie, ob sein Befehlszeilenwerkzeug funktioniert, und versuchen Sie es erneut.',
   'agent.error.NOT_RUNNING':
     'Es ist keine Unterhaltung geöffnet. Senden Sie eine Nachricht, um eine neue zu beginnen.',
+  'agent.error.TOO_LONG': 'Die Nachricht ist zu lang. Senden Sie höchstens 100.000 Zeichen.',
   'agent.error.ERROR':
     'Der Agent wurde wegen eines Fehlers beendet. Senden Sie Ihre Nachricht noch einmal.',
   'agent.error.CANCELLED': 'Die Anfrage wurde abgebrochen.',

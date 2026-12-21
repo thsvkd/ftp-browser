@@ -306,6 +306,7 @@ export const zhTW = {
   'agent.error.BUSY': '代理程式仍在回覆。請等它完成，或按下停止。',
   'agent.error.START_FAILED': '代理程式無法啟動。請確認它的命令列工具可以正常執行，然後再試一次。',
   'agent.error.NOT_RUNNING': '目前沒有開啟的對話。傳送訊息即可開始新對話。',
+  'agent.error.TOO_LONG': '訊息過長。請將訊息控制在 100,000 個字元以內。',
   'agent.error.ERROR': '代理程式因錯誤而停止。請重新傳送訊息。',
   'agent.error.CANCELLED': '要求已取消。',
   'agent.error.TIMEOUT': '沒有人在時限內回應，核准要求已過期。',

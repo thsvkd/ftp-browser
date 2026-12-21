@@ -49,6 +49,8 @@ export const MAX_LOGIN_LINES = 20
 /** 긴 대화에서 화면이 느려지지 않게: 남기는 메시지 수와 한 메시지의 글자 수 */
 export const MAX_MESSAGES = 2000
 export const MAX_MESSAGE_CHARS = 200_000
+/** main이 받는 메시지의 상한(`agent:send`). 넘으면 보내기 전에 거절한다. */
+export const MAX_SEND_CHARS = 100_000
 const DEFAULT_POLICY: Policy = { preset: 'all', overrides: {} }
 const IDLE: AgentChatState = { provider: null, state: null, running: false }
 
@@ -268,6 +270,8 @@ export const useAgentStore = create<AgentStore>()(
           const { provider, chat } = get()
           const body = text.trim()
           if (!body || chat.running || chat.state === 'starting') return
+          // 보낼 수 없는 긴 글은 목록에 올리지 않고 입력칸에 그대로 둔다
+          if (body.length > MAX_SEND_CHARS) return fail('TOO_LONG')
           set({ draft: '' })
           push({ id: ++seq, kind: 'user', text: body })
           if (
@@ -378,7 +382,9 @@ export function connectAgentBridge(): () => void {
     if (r.ok && Array.isArray(r.data)) set({ grants: r.data })
   }
 
+  // 대기 목록을 읽기 전에 닫힌 카드만 기억한다: 읽은 뒤에는 되살릴 스냅샷이 없다
   const closed = new Set<string>()
+  let restored = false
   const epoch = policyEpoch
   let stateSeen = false
   const offs = [
@@ -451,7 +457,7 @@ export function connectAgentBridge(): () => void {
         // 가려진 패널 뒤에서 승인을 기다리며 멈추지 않도록 카드가 오면 패널을 보인다
         revealAgent()
       } else {
-        closed.add(event.id)
+        if (!restored) closed.add(event.id)
         set((s) => ({ approvals: s.approvals.filter((a) => a.id !== event.id) }))
       }
     })
@@ -464,7 +470,8 @@ export function connectAgentBridge(): () => void {
     apply: (data: T) => void
   ): void => void call<T>(channel).then((r) => r.ok && r.data && apply(r.data))
   restore<AgentChatState>('agent:state', (chat) => {
-    if (stateSeen) return
+    // 이 창이 이미 대화를 열고 있으면(`starting`) 낡은 조회 결과로 덮지 않는다
+    if (stateSeen || get().chat.state) return
     set((s) => ({
       chat,
       provider: chat.provider ?? s.provider,
@@ -481,6 +488,8 @@ export function connectAgentBridge(): () => void {
         ...s.approvals.filter((a) => !pending.some((p) => p.id === a.id))
       ]
     }))
+    restored = true
+    closed.clear()
     // 새로 고친 뒤에도 답을 기다리는 카드가 있으면 가려진 탭 뒤에 숨지 않게 연다
     if (get().approvals.length > 0) revealAgent()
   })

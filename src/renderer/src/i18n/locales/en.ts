@@ -330,6 +330,7 @@ export const en = {
   'agent.error.START_FAILED':
     'The agent could not start. Check that its command-line tool works, then try again.',
   'agent.error.NOT_RUNNING': 'No conversation is open. Send a message to start a new one.',
+  'agent.error.TOO_LONG': 'The message is too long. Send at most 100,000 characters.',
   'agent.error.ERROR': 'The agent stopped because of an error. Try sending your message again.',
   'agent.error.CANCELLED': 'The request was cancelled.',
   'agent.error.TIMEOUT': 'An approval request expired because nobody answered in time.',

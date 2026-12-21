@@ -306,6 +306,7 @@ export const zhCN = {
   'agent.error.BUSY': '智能体仍在回复。请等待它完成，或点击停止。',
   'agent.error.START_FAILED': '智能体无法启动。请确认它的命令行工具可以正常运行，然后重试。',
   'agent.error.NOT_RUNNING': '当前没有打开的对话。发送消息即可开始新对话。',
+  'agent.error.TOO_LONG': '消息过长。请将消息控制在 100,000 个字符以内。',
   'agent.error.ERROR': '智能体因出错而停止。请重新发送消息。',
   'agent.error.CANCELLED': '请求已取消。',
   'agent.error.TIMEOUT': '无人在规定时间内回应，审批请求已过期。',

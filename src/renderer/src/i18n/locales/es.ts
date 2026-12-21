@@ -335,6 +335,7 @@ export const es = {
     'No se pudo iniciar el agente. Comprueba que su herramienta de línea de comandos funciona e inténtalo de nuevo.',
   'agent.error.NOT_RUNNING':
     'No hay ninguna conversación abierta. Envía un mensaje para empezar una nueva.',
+  'agent.error.TOO_LONG': 'El mensaje es demasiado largo. Envía como máximo 100.000 caracteres.',
   'agent.error.ERROR': 'El agente se detuvo por un error. Vuelve a enviar tu mensaje.',
   'agent.error.CANCELLED': 'Se canceló la solicitud.',
   'agent.error.TIMEOUT': 'Una solicitud de aprobación caducó porque nadie respondió a tiempo.',

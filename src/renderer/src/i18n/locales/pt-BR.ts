@@ -331,6 +331,7 @@ export const ptBR = {
     'Não foi possível iniciar o agente. Verifique se a ferramenta de linha de comando dele funciona e tente de novo.',
   'agent.error.NOT_RUNNING':
     'Nenhuma conversa está aberta. Envie uma mensagem para começar uma nova.',
+  'agent.error.TOO_LONG': 'A mensagem é longa demais. Envie no máximo 100.000 caracteres.',
   'agent.error.ERROR': 'O agente parou por causa de um erro. Tente enviar a mensagem de novo.',
   'agent.error.CANCELLED': 'A solicitação foi cancelada.',
   'agent.error.TIMEOUT': 'Uma solicitação de aprovação expirou porque ninguém respondeu a tempo.',

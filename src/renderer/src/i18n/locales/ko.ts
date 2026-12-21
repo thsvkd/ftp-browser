@@ -316,6 +316,7 @@ export const ko = {
   'agent.error.START_FAILED':
     '에이전트를 시작하지 못했습니다. 명령줄 도구가 정상 동작하는지 확인한 뒤 다시 시도하세요.',
   'agent.error.NOT_RUNNING': '열려 있는 대화가 없습니다. 메시지를 보내면 새 대화가 시작됩니다.',
+  'agent.error.TOO_LONG': '메시지가 너무 깁니다. 100,000자 이하로 보내 주세요.',
   'agent.error.ERROR': '오류로 에이전트가 멈췄습니다. 메시지를 다시 보내 보세요.',
   'agent.error.CANCELLED': '요청이 취소되었습니다.',
   'agent.error.TIMEOUT': '정해진 시간 안에 응답이 없어 승인 요청이 만료되었습니다.',

@@ -334,6 +334,7 @@ export const it = {
     "Impossibile avviare l'agente. Verifica che il suo strumento da riga di comando funzioni e riprova.",
   'agent.error.NOT_RUNNING':
     'Nessuna conversazione aperta. Invia un messaggio per iniziarne una nuova.',
+  'agent.error.TOO_LONG': 'Il messaggio è troppo lungo. Invia al massimo 100.000 caratteri.',
   'agent.error.ERROR':
     "L'agente si è fermato a causa di un errore. Prova a inviare di nuovo il messaggio.",
   'agent.error.CANCELLED': 'La richiesta è stata annullata.',
