@@ -63,7 +63,17 @@ export function AgentAccount({ provider }: { provider: AgentProvider }): React.J
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
             {t('agent.login.waiting')}
           </p>
-          {lines.length > 0 && (
+          {/* 기기 코드를 눈에 띄게 위에 크게, 주소는 그 아래에 둔다. 둘 다 못 찾았을 때만 CLI가 낸 줄을 그대로 보인다 */}
+          {code && (
+            <p
+              data-testid="login-code"
+              className="mono select-all rounded-md bg-[var(--bg)] py-2 text-center text-2xl font-bold tracking-widest"
+            >
+              {code}
+            </p>
+          )}
+          {url && <p className="mono break-all text-[11.5px] text-[var(--mu)]">{url}</p>}
+          {lines.length > 0 && !code && !url && (
             <pre className="mono max-h-24 overflow-auto whitespace-pre-wrap break-all text-[11.5px] text-[var(--mu)]">
               {lines.join('\n')}
             </pre>

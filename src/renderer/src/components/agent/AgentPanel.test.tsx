@@ -440,6 +440,36 @@ describe('setup and sign-in', () => {
     expect(await screen.findByText(en['agent.login.result.cancelled'])).toBeTruthy()
   })
 
+  it('shows the device code large and first, the address below it, and the raw lines only when neither was found', async () => {
+    // covers: Test-1641
+    api = stubAgentApi({
+      'agent:status': { installed: true, login: 'logged-out' },
+      'agent:login': () => new Promise(() => undefined)
+    })
+    act(() => useAgentStore.setState({ provider: 'codex' }))
+    draw()
+    fireEvent.click(await screen.findByRole('button', { name: en['agent.login.device'] }))
+    await waitFor(() => expect(api.calls('agent:login')).toHaveLength(1))
+    act(() =>
+      api.emit('agent:login-output', { provider: 'codex', line: 'Welcome to Codex [v0.179.0]' })
+    )
+    // 아직 주소도 코드도 없으면 CLI가 낸 줄을 그대로 보인다
+    expect(document.querySelector('pre')?.textContent).toContain('Welcome to Codex')
+    act(() => {
+      api.emit('agent:login-output', {
+        provider: 'codex',
+        line: 'Open https://auth.example.test/device'
+      })
+      api.emit('agent:login-output', { provider: 'codex', line: 'Enter code ABCD-12345' })
+    })
+    const code = screen.getByTestId('login-code')
+    const url = screen.getByText('https://auth.example.test/device')
+    expect(code.textContent).toBe('ABCD-12345')
+    expect(code.className).toContain('text-2xl')
+    expect(code.compareDocumentPosition(url) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.querySelector('pre')).toBeNull()
+  })
+
   it('reports a finished sign-in and then offers the chat', async () => {
     // covers: Test-1589
     api = stubAgentApi({
