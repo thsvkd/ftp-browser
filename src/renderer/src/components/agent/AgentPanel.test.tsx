@@ -1,0 +1,366 @@
+/** @vitest-environment jsdom */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { en } from '@renderer/i18n/locales/en'
+import { ko } from '@renderer/i18n/locales/ko'
+import { ConfirmDialog } from '@renderer/components/common/ConfirmDialog'
+import { connectAgentBridge, useAgentStore } from '@renderer/stores/useAgentStore'
+import { useSettingsStore } from '@renderer/stores/useSettingsStore'
+import { AgentPanel } from './AgentPanel'
+import { request, resetAgentStore, stubAgentApi, type AgentApi } from './agentTestHarness'
+
+let api: AgentApi
+const READY = { installed: true, login: 'logged-in' } as const
+const open = (over: Record<string, unknown> = {}): void => {
+  act(() =>
+    useAgentStore.setState({
+      status: { claude: READY, codex: READY },
+      chat: { provider: 'claude', state: 'ready', running: false },
+      ...over
+    })
+  )
+}
+let off: (() => void) | undefined
+const draw = (): void => {
+  off?.()
+  off = connectAgentBridge()
+  render(
+    <>
+      <AgentPanel />
+      <ConfirmDialog />
+    </>
+  )
+}
+
+beforeEach(() => {
+  resetAgentStore()
+  useSettingsStore.setState({ language: 'en' })
+  api = stubAgentApi({
+    'agent:status': READY,
+    'agent:send': { ok: true, stopReason: 'end_turn' },
+    'agent:set-preset': { preset: 'edit', overrides: {} }
+  })
+})
+afterEach(() => {
+  off?.()
+  off = undefined
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+describe('conversation view', () => {
+  it('draws the stream in order: the user, the agent, a tool line that follows its status, a blocked call', () => {
+    // covers: Test-1425
+    open({
+      messages: [
+        { id: 1, kind: 'user', text: 'List my photos' },
+        { id: 2, kind: 'agent', text: 'Looking now.' },
+        { id: 3, kind: 'tool', toolId: 't', title: 'list_directory', status: 'in_progress' },
+        { id: 4, kind: 'rejected', text: 'Terminal' }
+      ]
+    })
+    draw()
+    const items = within(screen.getByRole('log')).getAllByRole('listitem')
+    expect(items.map((li) => li.textContent)).toEqual([
+      'You: List my photos',
+      'Agent: Looking now.',
+      'list_directory· running',
+      'Blocked: Terminal'
+    ])
+    act(() =>
+      useAgentStore.setState({
+        messages: [
+          { id: 1, kind: 'tool', toolId: 't', title: 'list_directory', status: 'completed' },
+          { id: 2, kind: 'tool', toolId: 'u', title: 'rename', status: 'failed' }
+        ]
+      })
+    )
+    const tools = within(screen.getByRole('log')).getAllByRole('listitem')
+    expect(tools.map((li) => [li.getAttribute('data-status'), li.textContent])).toEqual([
+      ['completed', 'list_directory· done'],
+      ['failed', 'rename· failed']
+    ])
+  })
+
+  it('renders code blocks and inline code, and never turns agent text into HTML, images or scripts', () => {
+    // covers: Test-1601
+    const html = '<img src=x onerror="alert(1)"><script>alert(2)</script>'
+    open({
+      messages: [
+        {
+          id: 1,
+          kind: 'agent',
+          text: `Run \`ls -la\` and **read** this ${html}\n\`\`\`sh\nrm -r /tmp/x\n\`\`\`\n![pic](http://evil.test/p.png) [link](http://evil.test)`
+        }
+      ]
+    })
+    draw()
+    const log = screen.getByRole('log')
+    expect(log.querySelector('pre code')?.textContent).toBe('rm -r /tmp/x')
+    expect(within(log).getByText('ls -la').tagName).toBe('CODE')
+    expect(within(log).getByText('read').tagName).toBe('STRONG')
+    expect(log.querySelector('img, script, a, iframe')).toBeNull()
+    expect(log.textContent).toContain(html)
+    expect(log.textContent).toContain('![pic](http://evil.test/p.png)')
+  })
+
+  it('keeps the messages in view as they grow, but not when the user has scrolled up', () => {
+    // covers: Test-1425
+    open({ messages: [{ id: 1, kind: 'agent', text: 'a' }] })
+    draw()
+    const box = screen.getByRole('log').parentElement as HTMLElement
+    for (const [k, v] of Object.entries({ scrollHeight: 1000, clientHeight: 200 }))
+      Object.defineProperty(box, k, { configurable: true, value: v })
+    const grow = (text: string): void =>
+      void act(() => useAgentStore.setState({ messages: [{ id: 1, kind: 'agent', text }] }))
+
+    grow('ab')
+    expect(box.scrollTop).toBe(1000)
+    box.scrollTop = 100
+    fireEvent.scroll(box)
+    grow('abc')
+    expect(box.scrollTop).toBe(100)
+    box.scrollTop = 790
+    fireEvent.scroll(box)
+    grow('abcd')
+    expect(box.scrollTop).toBe(1000)
+  })
+})
+
+describe('composer', () => {
+  it('sends on Enter (not Shift+Enter, not while composing), and Send is off for an empty box', async () => {
+    // covers: Test-1587
+    open()
+    draw()
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    expect(screen.getByRole('button', { name: en['agent.send'] }).hasAttribute('disabled')).toBe(
+      true
+    )
+    fireEvent.change(box, { target: { value: 'hello' } })
+    fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
+    expect(api.calls('agent:send')).toEqual([])
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(api.calls('agent:send')).toEqual([['hello']]))
+    expect((box as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('swaps Send for Stop while a reply runs, and Stop calls agent:cancel', () => {
+    // covers: Test-1587
+    open({ chat: { provider: 'claude', state: 'running', running: true } })
+    draw()
+    expect(screen.queryByRole('button', { name: en['agent.send'] })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en['agent.stopTurn'] }))
+    expect(api.calls('agent:cancel')).toHaveLength(1)
+  })
+
+  it('shows the current folder as a chip', async () => {
+    // covers: Test-1587
+    const { useTabsStore } = await import('@renderer/stores/useTabsStore')
+    useTabsStore.getState().openTab({ side: 'local', path: '/Users/me/Pictures' })
+    open()
+    draw()
+    expect(screen.getByText('Current folder: /Users/me/Pictures')).toBeTruthy()
+  })
+})
+
+describe('approval mode', () => {
+  it('shows three modes, and says what Auto edit lets through without asking', () => {
+    // covers: Test-1594
+    open()
+    draw()
+    const modes = within(screen.getByRole('radiogroup', { name: en['agent.mode'] })).getAllByRole(
+      'radio'
+    )
+    expect(modes.map((m) => m.textContent)).toEqual(['Ask all', 'Auto edit', 'Auto'])
+    expect(modes[0].getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(modes[1])
+    expect(api.calls('agent:set-preset')).toEqual([['edit']])
+    act(() => useAgentStore.setState({ policy: { preset: 'edit', overrides: {} } }))
+    const hint = screen.getByText(/connecting to other saved servers/)
+    expect(hint.textContent).toContain('downloading to your computer')
+    expect(hint.textContent).toContain('chmod 777')
+    expect(hint.textContent).toContain('Overwriting and deleting still ask')
+  })
+
+  it('asks first for Auto, names the danger, and only a yes sends confirmed: true', async () => {
+    // covers: Test-1427
+    open()
+    draw()
+    const auto = screen.getByRole('radio', { name: 'Auto' })
+    fireEvent.click(auto)
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('cannot be recovered because there is no trash')
+    expect(dialog.textContent).toContain('turns off when you restart the app')
+    fireEvent.click(within(dialog).getByRole('button', { name: en['common.cancel'] }))
+    expect(api.calls('agent:set-preset')).toEqual([])
+
+    fireEvent.click(auto)
+    fireEvent.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: en['agent.confirm.proceed']
+      })
+    )
+    await waitFor(() => expect(api.calls('agent:set-preset')).toEqual([['auto', true]]))
+  })
+
+  it('marks the panel while confirmations are off and keeps a way back to Ask all in view', async () => {
+    // covers: Test-1427
+    open({ policy: { preset: 'auto', overrides: {} } })
+    api = stubAgentApi({ 'agent:set-preset': { preset: 'all', overrides: {} } })
+    draw()
+    expect(screen.getByTestId('agent-panel').getAttribute('data-unsafe')).toBe('true')
+    expect(screen.getByRole('status').textContent).toContain(en['agent.unsafe'])
+    fireEvent.click(screen.getByRole('button', { name: en['agent.backToAsk'] }))
+    await waitFor(() => expect(api.calls('agent:set-preset')).toEqual([['all']]))
+    act(() => useAgentStore.setState({ policy: { preset: 'all', overrides: {} } }))
+    expect(screen.getByTestId('agent-panel').getAttribute('data-unsafe')).toBe('false')
+    // 덮어쓰기·삭제의 확인을 꺼도 같다
+    act(() => useAgentStore.setState({ policy: { preset: 'all', overrides: { delete: true } } }))
+    expect(screen.getByTestId('agent-panel').getAttribute('data-unsafe')).toBe('true')
+  })
+
+  it('moves between the modes with the arrow keys', () => {
+    // covers: Test-1594
+    open({ policy: { preset: 'all', overrides: {} } })
+    draw()
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Ask all' }), { key: 'ArrowRight' })
+    expect(api.calls('agent:set-preset')).toEqual([['edit']])
+  })
+})
+
+describe('session allowances', () => {
+  it('shows each allowance as a chip with what, where and which folder, and revokes it', async () => {
+    // covers: Test-1595
+    open({
+      grants: [{ id: 'g1', tool: 'upload', risk: 'upload', server: 'me@nas:21', dir: '/photos' }]
+    })
+    api = stubAgentApi({ 'agent:revoke-grant': true, 'agent:grants': [] })
+    draw()
+    const chips = within(screen.getByRole('list', { name: en['agent.grants'] }))
+    expect(chips.getByText('Uploading · me@nas:21:/photos')).toBeTruthy()
+    fireEvent.click(chips.getByRole('button', { name: /Stop allowing: Uploading/ }))
+    await waitFor(() => expect(api.calls('agent:revoke-grant')).toEqual([['g1']]))
+    await waitFor(() => expect(screen.queryByRole('list', { name: en['agent.grants'] })).toBeNull())
+  })
+})
+
+describe('setup and sign-in', () => {
+  it('shows the install instructions and no sign-in button when the CLI is missing', async () => {
+    // covers: Test-1590
+    api = stubAgentApi({ 'agent:status': { installed: false, login: 'unknown' } })
+    act(() => useAgentStore.setState({ provider: 'codex' }))
+    draw()
+    expect(await screen.findByText(/command-line tool is not installed/)).toBeTruthy()
+    expect(screen.getByText(/npm install -g @openai\/codex/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Sign in/ })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en['agent.recheck'] }))
+    await waitFor(() => expect(api.calls('agent:status').length).toBeGreaterThan(1))
+  })
+
+  it('offers sign-in when signed out, shows the address and device code the CLI printed, and cancels', async () => {
+    // covers: Test-1589
+    let finish: (v: unknown) => void = () => undefined
+    api = stubAgentApi({
+      'agent:status': { installed: true, login: 'logged-out' },
+      'agent:login': () => new Promise((resolve) => (finish = resolve)),
+      'agent:login-cancel': true
+    })
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    act(() => useAgentStore.setState({ provider: 'codex' }))
+    draw()
+    expect(await screen.findByText(en['agent.login.status.logged-out'])).toBeTruthy()
+    expect(screen.getByText(en['agent.login.noApiKey'])).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en['agent.login.device'] }))
+    await waitFor(() => expect(api.calls('agent:login')).toEqual([['codex', { deviceAuth: true }]]))
+
+    act(() => {
+      api.emit('agent:login-output', {
+        provider: 'codex',
+        line: 'Open https://auth.example.test/device in your browser'
+      })
+      api.emit('agent:login-output', { provider: 'codex', line: 'Enter code ABCD-12345' })
+    })
+    expect(screen.getByText(/Finish signing in with your browser/)).toBeTruthy()
+    expect(screen.getByText(/The code expires after a few minutes/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en['agent.login.openBrowser'] }))
+    expect(open).toHaveBeenCalledWith(
+      'https://auth.example.test/device',
+      '_blank',
+      'noopener,noreferrer'
+    )
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    fireEvent.click(screen.getByRole('button', { name: en['agent.login.copyCode'] }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('ABCD-12345'))
+
+    fireEvent.click(screen.getByRole('button', { name: en['agent.login.cancel'] }))
+    expect(api.calls('agent:login-cancel')).toHaveLength(1)
+    await act(async () => finish({ login: 'logged-out', cancelled: true }))
+    expect(await screen.findByText(en['agent.login.result.cancelled'])).toBeTruthy()
+  })
+
+  it('reports a finished sign-in and then offers the chat', async () => {
+    // covers: Test-1589
+    api = stubAgentApi({
+      'agent:status': { installed: true, login: 'logged-out' },
+      'agent:login': { login: 'logged-in', cancelled: false }
+    })
+    draw()
+    fireEvent.click(await screen.findByRole('button', { name: en['agent.login.claude'] }))
+    expect(await screen.findByText(en['agent.login.result.logged-in'])).toBeTruthy()
+  })
+
+  it('never offers anything but http(s) addresses to open', async () => {
+    // covers: Test-1589
+    api = stubAgentApi({
+      'agent:status': { installed: true, login: 'logged-out' },
+      'agent:login': () => new Promise(() => undefined)
+    })
+    draw()
+    fireEvent.click(await screen.findByRole('button', { name: en['agent.login.claude'] }))
+    act(() =>
+      api.emit('agent:login-output', {
+        provider: 'claude',
+        line: 'See file:///etc/passwd or javascript://x%0Aalert(1) or ftp://evil.test/x'
+      })
+    )
+    expect(screen.queryByRole('button', { name: en['agent.login.openBrowser'] })).toBeNull()
+  })
+})
+
+describe('provider switch and language', () => {
+  it('asks before ending an open conversation to change provider', async () => {
+    // covers: Test-1596
+    open({ messages: [{ id: 1, kind: 'user', text: 'hi' }] })
+    draw()
+    fireEvent.change(screen.getByRole('combobox', { name: en['agent.providerLabel'] }), {
+      target: { value: 'codex' }
+    })
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain('Switch to Codex?')
+    fireEvent.click(within(dialog).getByRole('button', { name: en['common.cancel'] }))
+    expect(api.calls('agent:end')).toEqual([])
+    expect(useAgentStore.getState().provider).toBe('claude')
+  })
+
+  it('is translated: Korean shows the Korean mode names and the placeholder', () => {
+    // covers: Test-1430
+    useSettingsStore.setState({ language: 'ko' })
+    open()
+    draw()
+    expect(screen.getByRole('radio', { name: ko['agent.mode.edit'] })).toBeTruthy()
+    expect(screen.getByPlaceholderText(ko['agent.placeholder'])).toBeTruthy()
+  })
+
+  it('lists the waiting cards above the input', () => {
+    // covers: Test-1592
+    open({ approvals: [request({ id: 'a' })] })
+    draw()
+    const cards = screen.getByTestId('approval-cards')
+    const input = screen.getByRole('textbox')
+    expect(cards.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
