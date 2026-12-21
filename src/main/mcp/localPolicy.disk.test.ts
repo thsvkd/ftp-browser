@@ -50,3 +50,24 @@ describe('the on-disk spelling of the last name of a source', () => {
     }
   )
 })
+
+describe('network and device paths on Windows', () => {
+  it('are refused before any file system call, so no SMB connection or NTLM login can start', async () => {
+    // covers: Test-1480
+    const guard = localGuard([], () => [work], undefined, 'win32')
+    vi.mocked(realpath).mockClear()
+    for (const mode of ['plain', 'export', 'read', 'source', 'dest'] as const) {
+      for (const p of [
+        '\\\\evil\\share\\x',
+        '//evil/share/x',
+        '\\\\?\\UNC\\evil\\share\\x',
+        '\\\\.\\pipe\\x'
+      ]) {
+        await expect(guard.check(p, mode), `${mode} ${p}`).rejects.toMatchObject({
+          code: 'INVALID_PATH'
+        })
+      }
+    }
+    expect(realpath).not.toHaveBeenCalled()
+  })
+})

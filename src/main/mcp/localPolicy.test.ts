@@ -963,6 +963,79 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     expect(await exists(at('proj', 'aws_x'))).toBe(false)
   })
 
+  it('treats everything under a credentials folder and every git config as secret', async () => {
+    // covers: Test-1478
+    const secret = [
+      ['.aws', 'config'],
+      ['.ssh', 'known_hosts'],
+      ['.kube', 'cache', 'tok'],
+      ['.docker', 'contexts', 'x', 'm.json'],
+      ['.azure', 'accessTokens.json'],
+      ['.gnupg', 'pubring.kbx'],
+      ['repo', '.git', 'modules', 'sub', 'config'],
+      ['repo', '.git', 'worktrees', 'w', 'config.worktree'],
+      ['bare.git', 'config'],
+      ['bare.git', 'credentials']
+    ]
+    for (const parts of secret) {
+      await put(at('proj', ...parts), 'token')
+      forbidden(await call(client, 'local_read_text_file', { path: at('proj', ...parts) }))
+      forbidden(await call(client, 'local_copy', { from: at('proj', ...parts), to: at('x') }))
+    }
+    // 베어 저장소를 통째로 복사해도 설정 파일은 따라가지 않아, 복사본에서 읽어 낼 수 없다
+    await call(client, 'local_copy', { from: at('proj', 'bare.git'), to: at('cp2') })
+    expect(await exists(at('cp2', 'config'))).toBe(false)
+    expect(await exists(at('cp2', 'credentials'))).toBe(false)
+    // 베어 저장소 폴더도 이름을 바꿔 쌍 규칙을 피하지 못한다
+    forbidden(
+      await call(client, 'local_rename', { from: at('proj', 'bare.git'), to: at('proj', 'bare') })
+    )
+    expect(await exists(at('proj', 'bare', 'config'))).toBe(false)
+  })
+
+  it('does not block names that only look like a credentials folder or a git folder', async () => {
+    // covers: Test-1478
+    const fine = [
+      ['.aws-docs', 'readme.md'],
+      ['my.github.io', 'index.html'],
+      ['.github', 'config'],
+      ['.github', 'credentials'],
+      ['repo', '.gitignore'],
+      ['notes.gitx', 'config']
+    ]
+    for (const parts of fine) {
+      await put(at('ok', ...parts), 'fine')
+      const read = await call(client, 'local_read_text_file', { path: at('ok', ...parts) })
+      expect(read.isError, parts.join('/') + ': ' + textOf(read)).toBeFalsy()
+    }
+  })
+
+  it('refuses more credential file names', async () => {
+    // covers: Test-1479
+    const secret = [
+      ['.vault-token'],
+      ['.dockercfg'],
+      ['.s3cfg'],
+      ['.boto'],
+      ['.cargo', 'credentials.toml'],
+      ['.config', 'gh', 'hosts.yml'],
+      ['wp-config.php'],
+      ['release.keystore'],
+      ['_netrc'],
+      ['application_default_credentials.json']
+    ]
+    for (const parts of secret) {
+      await put(at('proj', ...parts), 'token')
+      forbidden(await call(client, 'local_read_text_file', { path: at('proj', ...parts) }))
+    }
+    // 이름이 비슷한 평범한 파일은 읽는다
+    for (const parts of [['hosts.yml'], ['wp-config.sample.php'], ['credentials.md']]) {
+      await put(at('proj', ...parts), 'fine')
+      const read = await call(client, 'local_read_text_file', { path: at('proj', ...parts) })
+      expect(read.isError, parts.join('/') + ': ' + textOf(read)).toBeFalsy()
+    }
+  })
+
   it('folds the capital sharp s like the other spellings and still lets ordinary names through', async () => {
     // covers: Test-1474
     expect(foldName('.pgpa\u1E9E')).toBe(foldName('.pgpass'))
@@ -1042,30 +1115,27 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     forbidden(await call(client, 'local_read_text_file', { path: at('plain', 'token.txt') }))
   })
 
-  it('leaves out the credential files of a .git or .docker folder that was named as the upload root', async () => {
+  it('leaves out the config of a .git folder that was named as the upload root, and refuses a .docker folder', async () => {
     // covers: Test-1469
     h.remote.addDir('/dest')
     await put(at('proj', '.git', 'config'), 'url = https://user:token@host/x.git')
     await put(at('proj', '.git', 'HEAD'), 'ref: refs/heads/main')
     await put(at('proj', '.docker', 'config.json'), '{"auths":{}}')
     await put(at('proj', '.docker', 'note.txt'), 'n')
-    for (const [root, secret, kept] of [
-      [at('proj', '.git'), 'config', 'HEAD'],
-      [at('proj', '.docker'), 'config.json', 'note.txt']
-    ]) {
-      h.queue.enqueueBatch.mockClear()
-      const result = dataOf<{ files: number; skipped: Array<{ path: string }> }>(
-        await call(client, 'upload', { localPaths: [root], remoteDir: '/dest' })
-      )
-      const queued = h.queue.enqueueBatch.mock.calls
-        .flatMap(([, items]) => items)
-        .map((i: { localPath: string }) => path.basename(i.localPath))
-      expect(queued, root).toEqual([kept])
-      expect(
-        result.skipped.map((s) => path.basename(s.path)),
-        root
-      ).toContain(secret)
-    }
+    const result = dataOf<{ files: number; skipped: Array<{ path: string }> }>(
+      await call(client, 'upload', { localPaths: [at('proj', '.git')], remoteDir: '/dest' })
+    )
+    const queued = h.queue.enqueueBatch.mock.calls
+      .flatMap(([, items]) => items)
+      .map((i: { localPath: string }) => path.basename(i.localPath))
+    expect(queued).toEqual(['HEAD'])
+    expect(result.skipped.map((s) => path.basename(s.path))).toContain('config')
+    // 자격 증명 폴더는 안의 파일 이름과 상관없이 통째로 올릴 수 없다
+    h.queue.enqueueBatch.mockClear()
+    forbidden(
+      await call(client, 'upload', { localPaths: [at('proj', '.docker')], remoteDir: '/dest' })
+    )
+    expect(h.queue.enqueueBatch).not.toHaveBeenCalled()
   })
 
   it('treats more credential files as secret by name', async () => {

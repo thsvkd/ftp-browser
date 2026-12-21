@@ -84,23 +84,20 @@ const SYSTEM_ZONES = (
 
 /** 이름만으로 비밀로 보는 파일(소문자로 비교): 환경 파일, 자격 증명 설정, 셸 기록, 개인 키·인증서·금고·상태 파일 */
 const SECRET_NAME =
-  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials|htpasswd)$|^credentials\.json$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|jks|p8|gpg|tfvars|env|tfstate(?:\.backup)?)$/
+  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials|htpasswd|vault-token|dockercfg|s3cfg|boto)$|^_netrc$|^(?:credentials\.(?:json|toml)|wp-config\.php|application_default_credentials\.json)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|jks|p8|gpg|keystore|tfvars|env|tfstate(?:\.backup)?)$/
 
-/** 폴더 안의 이 이름은 비밀이다(`.git/config`에는 URL로 토큰이 들어간다) */
-const SECRET_IN_FOLDER: Array<[string, string]> = [
-  ['.git', 'config'],
-  ['.git', 'config.worktree'],
-  ['.git', 'credentials'],
-  ['.docker', 'config.json'],
-  ['.aws', 'credentials'],
-  ['.aws', 'cli'],
-  ['.aws', 'sso'],
-  ['.kube', 'config'],
-  ['.ssh', 'config']
-]
+/** 이 폴더 아래는 무엇이든 비밀이다: 이름을 하나씩 나열하면 형제 파일(`.aws/config`, `.kube/cache/*`)이 틈이 된다 */
+const SECRET_DIR = /^\.(?:ssh|aws|kube|docker|azure|gnupg)$/
 
-/** 이 폴더를 이름만 바꾸면 쌍 규칙이 안의 비밀을 못 보므로 폴더째 옮기거나 지우지 못한다 */
-const SECRET_FOLDERS = new Set(SECRET_IN_FOLDER.map(([dir]) => dir))
+/** 저장소 폴더(`.git`, 베어 저장소 `foo.git`): 안의 이 설정 파일에는 원격 URL로 토큰이 들어간다(`.github`는 아니다) */
+const GIT_DIR = /\.git$/
+const GIT_SECRET = /^(?:config|config\.worktree|credentials)$/
+
+/** 이 폴더를 이름만 바꾸면 안의 비밀이 규칙을 벗어나므로 폴더째 옮기거나 지우지 못한다 */
+const isSecretFolder = (p: string): boolean => {
+  const name = foldName(path.basename(p))
+  return SECRET_DIR.test(name) || GIT_DIR.test(name)
+}
 
 /** Time Machine 백업 폴더: 다른 사용자의 파일이 그대로 들어 있다 */
 const BACKUP = /(?:^|[\\/])(?:backups\.backupdb|\.timemachine|\.mobilebackups)(?:[\\/]|$)/
@@ -111,14 +108,15 @@ const BACKUP = /(?:^|[\\/])(?:backups\.backupdb|\.timemachine|\.mobilebackups)(?
  */
 const secretIn = (p: string): boolean => {
   const parts = foldName(p).split(/[\\/]/).filter(Boolean)
+  const last = parts.length - 1
   return parts.some(
     (s, i) =>
       SECRET_NAME.test(s) ||
-      SECRET_IN_FOLDER.some(([dir, file]) => s === dir && parts[i + 1] === file)
+      SECRET_DIR.test(s) ||
+      (i < last && GIT_DIR.test(s) && GIT_SECRET.test(parts[last])) ||
+      (s === 'gh' && parts[i + 1] === 'hosts.yml' && i + 1 === last)
   )
 }
-
-const isSecretFolder = (p: string): boolean => SECRET_FOLDERS.has(foldName(path.basename(p)))
 
 const NEXT = 'Ask the user to do this in the file manager.'
 
@@ -238,7 +236,8 @@ export function localGuard(
   extra: string[] = [],
   allowedRoots?: () => string[],
   /** 사용자가 탭에서 연 로컬 폴더: 홈 아래나 외장 볼륨일 때만 허용 폴더가 된다(`/opt/homebrew`, `/Applications`는 아니다) */
-  tabRoots?: () => string[]
+  tabRoots?: () => string[],
+  platform: string = process.platform
 ): LocalGuard {
   let loaded: Promise<Context> | undefined
   const context = (): Promise<Context> => (loaded ??= loadContext(extra))
@@ -253,6 +252,10 @@ export function localGuard(
 
   return {
     async check(p, mode) {
+      // 어떤 파일 시스템 호출보다 먼저: Windows에서는 `\\host\share` 같은 경로를 realpath·stat하는 것만으로 SMB 접속과 NTLM 인증이 나간다
+      if (platform === 'win32' && /^[\\/]{2}/.test(p)) {
+        throw new AgentError('INVALID_PATH', `${p} is a network or device path. ${NEXT}`)
+      }
       const c = await context()
       const full = path.resolve(p)
       // 루트 바로 아래의 점 이름(`/.nofollow`)은 realpath가 오류를 내거나 그대로 두므로 링크를 풀기 전에 거절한다
