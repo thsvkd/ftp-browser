@@ -131,6 +131,9 @@ Codex를 전용 `CODEX_HOME`(ChatGPT 로그인)에서 다시 확인한 결과다
 17. **에이전트 응답 텍스트에 CLI 안내문이 섞인다(low).** 실기에서 `agent_message_chunk`로 "Notice: Raised this conversation's auto-compact window..." 같은 CLI 안내문이 응답 텍스트와 함께 온다. 첫 도구 호출 뒤 약 8초 동안 "Compact conversation" 도구 이벤트도 보인다. 단계 4 UI가 안내문을 걸러야 한다.
 18. **업로드 원본이 허용 폴더 밖이어도 `FORBIDDEN`이 아니라 승인 카드로 간다(low).** 구역(홈 바로 아래의 점 폴더 등)과 비밀 이름이 아니면 허용 폴더 밖의 원본도 거절하지 않고 카드를 띄운다(B19의 설계). 그래서 카드는 로컬 경로를 사용자에게 그대로 보여 줘야 한다.
 
+19. **실기 검증 결과(2026-12-22, macOS 한 대, 실제 구독 로그인, 원격은 메모리 가짜).** 하니스는 실제 `McpService`, `approvalGate`, `createAgentService`와 실제 `claude` 2.1.353, `codex` 0.179.0(`codex-acp` 2.16.0)을 `index.ts`의 배선대로 이었다. 시작, 읽기 자동 실행, 업로드와 삭제의 카드와 승인과 거절, 내장 도구 차단, 로컬 정책, 프롬프트 주입, 중지, 정리가 두 제공자 모두 통과했다. Claude에서는 승인 대기 60초 한계와 계정 커넥터 노출이 나와 고쳤다(B5, 3). Codex는 카드를 135초 붙잡은 뒤 승인해도 턴이 이어졌고, 기본 모델 `gpt-6.3-astra`에서 셸, `view_image`, 웹 검색, 하위 에이전트가 모두 없었으며 `apply_patch`는 승인 요청으로 막혔다. 확인하지 못한 것: 실제 FTP 프로토콜 구간, 패키지된 앱(ASAR), Windows, 카드를 30분 가까이 붙잡는 경우, 제목 생성 스레드의 모델 요청 본문(feature flag 로그와 오프라인 도구 목록으로만 확인).
+20. **Codex의 읽기 도구는 `session/request_permission`을 부르지 않는다(관찰).** `list_directory`와 `get_status` 같은 읽기 호출은 요청 없이 실행되고, 변경 도구(`upload`, `delete`)만 `kind: execute`, `_meta.is_mcp_tool_approval: true`, `serverName` 없음으로 온다. 읽기가 게이트를 거치는 것은 우리 MCP 서버 안에서이므로 문제는 아니다(게이트는 서버가 정한다). 그러나 B17의 "요청은 `acpPolicy`가 평가한다"는 서술은 읽기에는 해당하지 않는다. 기본 모델 `gpt-6.3-astra`의 `exec` 안쪽에 `message_user__request_user_input`이 새로 보인다(기본 모드에서는 쓸 수 없다고 응답). `clock.sleep`은 실제로 승인 없이 쓰였다(로컬 부작용 없음, [중지]로 풀림).
+
 ## 5. 테스트 케이스
 
 번호는 `origin/main`의 최대값(1397) 다음부터 예약했다. 각 케이스는 `// covers: Test-N`으로 테스트에 연결한다.
