@@ -241,9 +241,15 @@ export async function createDirectory(
 
 /**
  * 서버가 같은 이름으로 볼 수 있는 철자끼리 맞춘다: 대소문자, 유니코드 정규형(macOS의 NFD), 긴 s(`ſ`)·켈빈 기호처럼
- * 소문자가 다른 글자와 같아지는 철자를 가리지 않는다. 로컬 경로 정책의 비교도 이 함수를 쓴다.
+ * 소문자가 다른 글자와 같아지는 철자, 대문자 sharp s(`ẞ`, 디스크는 `ss`와 같게 본다)를 가리지 않는다. `ß`는
+ * 대문자로 바꾸면 `SS`가 된다. 로컬 경로 정책의 비교도 이 함수를 쓴다.
  */
-export const foldName = (name: string): string => name.normalize('NFC').toUpperCase().toLowerCase()
+export const foldName = (name: string): string =>
+  name
+    .normalize('NFC')
+    .replace(/\u1E9E/g, 'ss')
+    .toUpperCase()
+    .toLowerCase()
 
 /**
  * 같은 폴더에 `path`와 이름이 같은 항목이 있는가(위험도 분류용). 대소문자만 다른 이름도 있는 것으로 본다: IIS 같은
@@ -357,16 +363,20 @@ export async function download(
   const session = targetSession(deps, server)
   const planned = await planDownload(planDeps(deps, session), remotePaths, localDir)
   const plan: TransferPlan = { ...resolvePlan(planned, () => 'skip'), dirs: planned.dirs }
-  // 이 컴퓨터가 쓸 수 없는 긴 이름(구성요소가 255바이트를 넘는 것)은 그 항목만 건너뛴다. 폴더 하나가 호출 전체를 막지 않는다.
+  // 이 컴퓨터가 쓸 수 없는 긴 이름(구성요소가 한도 255를 넘는 것)은 그 항목만 건너뛴다. 폴더 하나가 호출 전체를 막지
+  // 않는다. 한도는 Windows(NTFS)에서 UTF-16 코드 단위 수이고 다른 곳에서는 UTF-8 바이트 수다.
+  const units =
+    (deps.platform ?? process.platform) === 'win32' ? (s: string) => s.length : Buffer.byteLength
   const tooLong = (p: string): boolean =>
     relativePath(localDir, p)
       .split(sep)
-      .some((part) => Buffer.byteLength(part) > 255)
+      .some((part) => units(part) > 255)
   for (const item of plan.items.filter((i) => tooLong(i.localPath))) {
     plan.skipped.push({ path: item.remotePath, reason: 'name too long for this computer' })
   }
   plan.items = plan.items.filter((i) => !tooLong(i.localPath))
   plan.dirs = plan.dirs.filter((d) => !tooLong(d))
+  plan.totalBytes = plan.items.reduce((sum, i) => sum + i.totalBytes, 0)
   if (checkDestination) {
     for (const p of [...plan.items.map((item) => item.localPath), ...plan.dirs]) {
       await checkDestination(p)
@@ -441,46 +451,74 @@ function relayEnds(
   return { src, dst }
 }
 
+type Entries = Array<{ name: string }>
+
 /**
- * 목록 오류가 "그 폴더가 없다"는 뜻인가. 550이면서 부모 목록에도 그 이름이 없을 때만 그렇다(550은 권한 거부에도 쓰이고,
- * 서버는 없는 폴더에 `FTP_NOT_FOUND`를 따로 주지 않는다). 부모도 550이면 부모가 없는지를 같은 식으로 따진다: 새 폴더가
- * 여러 단계 겹쳐 있어도 가장 위의 없는 폴더에서 끝난다. 부모를 읽지 못하면 알 수 없으므로 없다고 보지 않는다.
+ * 목록이 550인 폴더에 들어 있는 항목. 550은 권한 거부에도 쓰이고 서버는 없는 폴더에 `FTP_NOT_FOUND`를 따로 주지
+ * 않으므로 부모 목록으로 가린다. 부모에 그 이름이 없으면 없는 폴더이므로 빈 것으로 보고 `missing`에 적는다(그 아래는
+ * 다시 읽지 않는다). 부모도 550이면 부모가 없는지를 같은 식으로 따진다. 부모에 대소문자만 다른 폴더가 있으면
+ * 대소문자를 가리지 않는 서버에서 같은 폴더일 수 있으므로 그 폴더의 항목을 쓴다. 그 밖에는 원래 오류를 던진다.
  */
-async function isMissingFolder(
+async function refusedFolder(
   lister: Pick<PlanDeps, 'list'>,
   dir: string,
-  err: unknown
-): Promise<boolean> {
-  if ((err as { code?: unknown }).code !== 550 || dir === '/') return false
+  err: unknown,
+  missing: Set<string>
+): Promise<Entries> {
+  if ((err as { code?: unknown }).code !== 550 || dir === '/') throw err
   const up = posix.dirname(dir)
+  let siblings: Entries
   try {
-    const name = foldName(posix.basename(dir))
-    return !(await lister.list(up)).entries.some((e) => foldName(e.name) === name)
+    siblings = (await lister.list(up)).entries
   } catch (parentErr) {
-    return isMissingFolder(lister, up, parentErr)
+    await refusedFolder(lister, up, parentErr, missing)
+    if (!missing.has(up)) throw err
+    missing.add(dir)
+    return []
   }
+  const same = siblings.filter((e) => foldName(e.name) === foldName(posix.basename(dir)))
+  if (same.length === 0) {
+    missing.add(dir)
+    return []
+  }
+  const variant = same.find((e) => e.name !== posix.basename(dir))
+  if (!variant) throw err
+  return (await lister.list(posix.join(up, variant.name))).entries
 }
 
 /**
- * 계획한 새 항목 중 대소문자만 다른 이름이 받는 폴더에 이미 있는 것이 있는가. IIS 같은 서버는 이름의 대소문자를
- * 가리지 않아 그 STOR이 있던 파일을 덮어쓴다(위험도 분류용: 실행의 충돌 검사는 정확한 이름만 본다). 폴더마다
- * 목록을 한 번만 읽는다. 없는 폴더는 비어 있는 것으로 보지만 다른 목록 오류는 던진다(낮은 단계로 물러서지 않는다).
+ * 계획한 새 항목 중 대소문자만 다른 이름이 이미 있는 것이 있는가: 계획 안의 두 항목이 서로 그렇거나, 받는 폴더에
+ * 있는 것과 그렇다. IIS 같은 서버는 이름의 대소문자를 가리지 않아 그 STOR이 있던 파일을 덮어쓴다(위험도 분류용:
+ * 실행의 충돌 검사는 정확한 이름만 본다). 폴더마다 목록을 한 번만 읽고 얕은 폴더부터 본다. 없는 폴더는 비어 있는
+ * 것으로 보지만 다른 목록 오류는 던진다(낮은 단계로 물러서지 않는다).
  */
 async function collidesIgnoringCase(
   lister: Pick<PlanDeps, 'list'>,
   items: Array<{ remotePath: string }>
 ): Promise<boolean> {
   const byDir = new Map<string, string[]>()
+  const seen = new Set<string>()
   for (const { remotePath } of items) {
+    const key = foldName(remotePath)
+    if (seen.has(key)) return true
+    seen.add(key)
     const dir = posix.dirname(remotePath)
     byDir.set(dir, [...(byDir.get(dir) ?? []), foldName(posix.basename(remotePath))])
   }
-  for (const [dir, names] of byDir) {
-    // 아직 없는 폴더만 빈 것으로 본다. 목록을 읽지 못한 것은 비어 있다는 뜻이 아니므로 오류를 그대로 던진다.
-    const { entries } = await lister.list(dir).catch(async (err: unknown) => {
-      if (await isMissingFolder(lister, dir, err)) return { entries: [] }
-      throw err
-    })
+  const missing = new Set<string>()
+  const underMissing = (dir: string): boolean => {
+    for (let d = posix.dirname(dir); d !== '/' && d !== '.'; d = posix.dirname(d)) {
+      if (missing.has(d)) return true
+    }
+    return false
+  }
+  const shallowFirst = [...byDir].sort(([a], [b]) => a.split('/').length - b.split('/').length)
+  for (const [dir, names] of shallowFirst) {
+    if (underMissing(dir)) continue
+    // 목록을 읽지 못한 것은 비어 있다는 뜻이 아니므로 그 오류를 그대로 던진다.
+    const { entries } = await lister.list(dir).catch(async (err: unknown) => ({
+      entries: await refusedFolder(lister, dir, err, missing)
+    }))
     const have = new Set(entries.map((e) => foldName(e.name)))
     if (names.some((name) => have.has(name))) return true
   }

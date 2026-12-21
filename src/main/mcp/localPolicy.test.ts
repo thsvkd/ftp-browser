@@ -11,6 +11,7 @@ vi.mock('electron', () => ({ app: { getPath: vi.fn(() => os.tmpdir()) } }))
 
 import { LocalFileSystem } from '../local/LocalFileSystem'
 import { connKey } from '@shared/connKey'
+import { download, foldName } from './agentOps'
 import { classifyToolCall } from './mcpTools'
 import { createUiContextStore } from './uiContext'
 import {
@@ -878,14 +879,32 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     expect(reads).toBe(2)
   })
 
-  it('finds a folder that differs from the refused one only in letter case in the parent listing', async () => {
+  it('reads the folder that differs from a refused one only in letter case, and rates by what it holds', async () => {
     // covers: Test-1466
     await put(at('proj', 'a.txt'), 'a')
     h.remote.addDir('/d').addDir('/d/Proj')
     const list = h.remote.list.getMockImplementation()!
-    // 대소문자를 가리지 않는 서버: `/d/proj`는 있는 폴더인데 목록만 거부한다
+    // 대소문자를 가리는 서버: `/d/proj`는 없어서 목록이 550이고, 부모 목록에는 `Proj`만 있다
     h.remote.list.mockImplementation(async (dir: string) => {
-      if (dir === '/d/proj') throw Object.assign(new Error('550 denied'), { code: 550 })
+      if (dir === '/d/proj') throw Object.assign(new Error('550 no such dir'), { code: 550 })
+      return list(dir)
+    })
+    const args = { localPaths: [at('proj')], remoteDir: '/d' }
+    expect(await classifyToolCall('upload', args, h.deps)).toBe('upload')
+    // 대소문자를 가리지 않는 서버였다면 같은 폴더이므로, 안에 같은 이름이 있으면 덮어쓰기다
+    h.remote.addFile('/d/Proj/A.TXT', 1)
+    expect(await classifyToolCall('upload', args, h.deps)).toBe('overwrite')
+  })
+
+  it('throws when the letter-case variant of a refused folder cannot be read either', async () => {
+    // covers: Test-1466
+    await put(at('proj', 'a.txt'), 'a')
+    h.remote.addDir('/d').addDir('/d/Proj')
+    const list = h.remote.list.getMockImplementation()!
+    h.remote.list.mockImplementation(async (dir: string) => {
+      if (dir === '/d/proj' || dir === '/d/Proj') {
+        throw Object.assign(new Error('550 denied'), { code: 550 })
+      }
       return list(dir)
     })
     await expect(
@@ -893,12 +912,88 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     ).rejects.toThrow('550')
   })
 
+  it('does not list every missing ancestor again for each file of a new folder tree', async () => {
+    // covers: Test-1472
+    for (let i = 0; i < 20; i++) await put(at('proj', `l${i}`, 'b', 'c', 'd', 'f.txt'), 'f')
+    h.remote.addDir('/d')
+    h.remote.list.mockClear()
+    expect(
+      await classifyToolCall('upload', { localPaths: [at('proj')], remoteDir: '/d' }, h.deps)
+    ).toBe('upload')
+    const listed = h.remote.list.mock.calls.map(([dir]) => dir as string)
+    expect(listed.filter((dir) => dir.startsWith('/d/proj')).length).toBeLessThan(50)
+  })
+
+  it('rates two planned files that differ only in letter case as an overwrite', async () => {
+    // covers: Test-1473
+    await put(at('x', 'Report.txt'), '1')
+    await put(at('y', 'report.txt'), '2')
+    h.remote.addDir('/d')
+    expect(
+      await classifyToolCall(
+        'upload',
+        { localPaths: [at('x', 'Report.txt'), at('y', 'report.txt')], remoteDir: '/d' },
+        h.deps
+      )
+    ).toBe('overwrite')
+  })
+
+  it('refuses to rename or delete a folder whose name makes what is inside it secret', async () => {
+    // covers: Test-1471
+    for (const dir of ['.aws', '.docker', '.kube', '.ssh', '.git']) {
+      await put(at('proj', dir, 'x.txt'), 'x')
+      forbidden(
+        await call(client, 'local_rename', { from: at('proj', dir), to: at('proj', 'plain') })
+      )
+      forbidden(await call(client, 'local_delete', { paths: [at('proj', dir)] }))
+      expect(await exists(at('proj', dir, 'x.txt')), dir).toBe(true)
+    }
+    expect(await exists(at('proj', 'plain'))).toBe(false)
+  })
+
+  it('keeps a credential file where the pair rule can see it', async () => {
+    // covers: Test-1471
+    await put(at('proj', '.aws', 'credentials'), 'key')
+    forbidden(
+      await call(client, 'local_rename', { from: at('proj', '.aws'), to: at('proj', 'aws_x') })
+    )
+    forbidden(
+      await call(client, 'local_read_text_file', { path: at('proj', '.aws', 'credentials') })
+    )
+    expect(await exists(at('proj', 'aws_x'))).toBe(false)
+  })
+
+  it('folds the capital sharp s like the other spellings and still lets ordinary names through', async () => {
+    // covers: Test-1474
+    expect(foldName('.pgpa\u1E9E')).toBe(foldName('.pgpass'))
+    expect(foldName('Stra\u00DFe')).toBe(foldName('STRASSE'))
+    await put(at('Stra\u00DFe.txt'), 'ok')
+    const read = await call(client, 'local_read_text_file', { path: at('Stra\u00DFe.txt') })
+    expect(read.isError, textOf(read)).toBeFalsy()
+  })
+
+  it('keeps a long Hangul name on Windows, where the limit counts UTF-16 units, but not elsewhere', async () => {
+    // covers: Test-1475
+    const name = `${'\uD55C'.repeat(100)}.txt`
+    h.remote.addDir('/r').addFile(`/r/${name}`, 3)
+    const queued = (): string[] =>
+      h.queue.enqueueBatch.mock.calls
+        .flatMap(([, items]) => items)
+        .map((i: { localPath: string }) => path.basename(i.localPath))
+    h.queue.enqueueBatch.mockClear()
+    await download({ ...h.deps, platform: 'win32' }, [`/r/${name}`], at('out-win'))
+    expect(queued()).toEqual([name])
+    h.queue.enqueueBatch.mockClear()
+    await download({ ...h.deps, platform: 'linux' }, [`/r/${name}`], at('out-linux'))
+    expect(queued()).toEqual([])
+  })
+
   it('refuses to copy a file or folder that lies outside the folders it may read', async () => {
     // covers: Test-1467
     const outside = path.join(tmp, 'outside')
-    await put(path.join(outside, 'app', 'credentials.json'), '{"token":"X"}')
+    await put(path.join(outside, 'app', 'data.json'), '{"token":"X"}')
     await put(at('ok.txt'), 'ok')
-    for (const from of [path.join(outside, 'app', 'credentials.json'), path.join(outside, 'app')]) {
+    for (const from of [path.join(outside, 'app', 'data.json'), path.join(outside, 'app')]) {
       const text = forbidden(await call(client, 'local_copy', { from, to: at('copy') }))
       expect(text).toMatch(/outside the folders/)
       await expect(
@@ -981,7 +1076,17 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
       ['prod.env'],
       ['.aws', 'credentials'],
       ['.kube', 'config'],
-      ['.ssh', 'config']
+      ['.ssh', 'config'],
+      ['credentials.json'],
+      ['.htpasswd'],
+      ['store.jks'],
+      ['key.p8'],
+      ['mail.gpg'],
+      ['terraform.tfstate.backup'],
+      ['.aws', 'cli', 'cache', 'x.json'],
+      ['.aws', 'sso', 'cache', 'x.json'],
+      ['.git', 'config.worktree'],
+      ['.git', 'credentials']
     ]) {
       await put(at(...parts), 'secret')
       forbidden(await call(client, 'local_read_text_file', { path: at(...parts) }))
@@ -1014,6 +1119,8 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     expect(done.skipped).toEqual([
       expect.objectContaining({ reason: expect.stringMatching(/too long/) })
     ])
+    // covers: Test-1476
+    expect((done as unknown as { totalBytes: number }).totalBytes).toBe(3)
   })
 
   it('retries a failed server copy even though its local path is empty', async () => {

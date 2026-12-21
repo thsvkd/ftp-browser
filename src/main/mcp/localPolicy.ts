@@ -84,16 +84,23 @@ const SYSTEM_ZONES = (
 
 /** 이름만으로 비밀로 보는 파일(소문자로 비교): 환경 파일, 자격 증명 설정, 셸 기록, 개인 키·인증서·금고·상태 파일 */
 const SECRET_NAME =
-  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials)$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|tfstate|tfvars|env)$/
+  /^\.env|^\.(?:npmrc|netrc|pypirc|pgpass|git-credentials|htpasswd)$|^credentials\.json$|_history$|^id_|\.(?:pem|key|p12|pfx|ppk|kdbx|jks|p8|gpg|tfvars|env|tfstate(?:\.backup)?)$/
 
 /** 폴더 안의 이 이름은 비밀이다(`.git/config`에는 URL로 토큰이 들어간다) */
 const SECRET_IN_FOLDER: Array<[string, string]> = [
   ['.git', 'config'],
+  ['.git', 'config.worktree'],
+  ['.git', 'credentials'],
   ['.docker', 'config.json'],
   ['.aws', 'credentials'],
+  ['.aws', 'cli'],
+  ['.aws', 'sso'],
   ['.kube', 'config'],
   ['.ssh', 'config']
 ]
+
+/** 이 폴더를 이름만 바꾸면 쌍 규칙이 안의 비밀을 못 보므로 폴더째 옮기거나 지우지 못한다 */
+const SECRET_FOLDERS = new Set(SECRET_IN_FOLDER.map(([dir]) => dir))
 
 /** Time Machine 백업 폴더: 다른 사용자의 파일이 그대로 들어 있다 */
 const BACKUP = /(?:^|[\\/])(?:backups\.backupdb|\.timemachine|\.mobilebackups)(?:[\\/]|$)/
@@ -110,6 +117,8 @@ const secretIn = (p: string): boolean => {
       SECRET_IN_FOLDER.some(([dir, file]) => s === dir && parts[i + 1] === file)
   )
 }
+
+const isSecretFolder = (p: string): boolean => SECRET_FOLDERS.has(foldName(path.basename(p)))
 
 const NEXT = 'Ask the user to do this in the file manager.'
 
@@ -286,6 +295,9 @@ export function localGuard(
           : real
       if ((out || mode === 'source') && (secretIn(full) || secretIn(disk))) {
         throw forbidden('has a secret-looking name.')
+      }
+      if (mode === 'source' && (isSecretFolder(full) || isSecretFolder(disk))) {
+        throw forbidden('is a folder that holds credentials: it cannot be renamed or deleted.')
       }
       // 링크 원본은 거절한다: 정책이 본 위치와 계획이 따라가는 위치가 달라진다
       if (out && st?.isSymbolicLink()) {
