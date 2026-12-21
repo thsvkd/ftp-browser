@@ -407,6 +407,9 @@ export const en = {
   'agent.login.logoutTitle': 'Sign out of {{provider}}?',
   'agent.login.logoutMessage':
     'The conversation ends, and you will need to sign in again to use the agent.',
+  'agent.login.logoutClaudeCode': 'This also signs you out of Claude Code on this computer.',
+  'agent.login.logoutFailed':
+    'Could not confirm that you signed out. Check the sign-in status and try again.',
   'agent.login.waiting': 'Finish signing in with your browser. This updates when you are done.',
   'agent.login.openBrowser': 'Open in browser',
   'agent.login.copyCode': 'Copy code',

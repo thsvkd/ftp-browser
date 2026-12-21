@@ -414,6 +414,9 @@ export const fr = {
   'agent.login.logoutTitle': 'Se déconnecter de {{provider}} ?',
   'agent.login.logoutMessage':
     'La conversation se termine, et vous devrez vous reconnecter pour utiliser l’agent.',
+  'agent.login.logoutClaudeCode': 'Vous serez aussi déconnecté de Claude Code sur cet ordinateur.',
+  'agent.login.logoutFailed':
+    'Impossible de confirmer la déconnexion. Vérifiez l’état de la connexion et réessayez.',
   'agent.login.waiting':
     'Terminez la connexion dans votre navigateur. Cet affichage se met à jour ensuite.',
   'agent.login.openBrowser': 'Ouvrir dans le navigateur',

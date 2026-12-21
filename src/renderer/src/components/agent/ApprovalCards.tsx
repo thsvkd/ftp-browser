@@ -299,7 +299,7 @@ export function ApprovalCards(): React.JSX.Element | null {
       <p className="flex items-center gap-1.5 text-[12px] font-semibold">
         <span
           aria-hidden
-          className="mono rounded-full bg-[var(--dg)] px-1.5 text-[11px] text-white"
+          className="mono rounded-full bg-[var(--dg)] px-1.5 text-[11px] text-[var(--dgx)]"
         >
           {approvals.length}
         </span>

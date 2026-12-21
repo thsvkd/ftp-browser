@@ -441,6 +441,9 @@ export const ru = {
   'agent.login.logoutTitle': 'Выйти из {{provider}}?',
   'agent.login.logoutMessage':
     'Разговор завершится, а чтобы пользоваться агентом, нужно будет войти снова.',
+  'agent.login.logoutClaudeCode': 'Вы также выйдете из Claude Code на этом компьютере.',
+  'agent.login.logoutFailed':
+    'Не удалось подтвердить выход. Проверьте состояние входа и повторите попытку.',
   'agent.login.waiting': 'Завершите вход в браузере. После этого экран обновится.',
   'agent.login.openBrowser': 'Открыть в браузере',
   'agent.login.copyCode': 'Копировать код',

@@ -53,7 +53,7 @@ export function Row(p: ItemProps & { top: number }): React.JSX.Element {
           <span
             className={cn(
               'shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold',
-              drop.valid ? 'bg-[var(--ac)] text-[var(--acx)]' : 'bg-[var(--dg)] text-white'
+              drop.valid ? 'bg-[var(--ac)] text-[var(--acx)]' : 'bg-[var(--dg)] text-[var(--dgx)]'
             )}
           >
             {drop.valid ? drop.verb : drop.reason}

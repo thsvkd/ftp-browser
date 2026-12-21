@@ -378,6 +378,8 @@ export const zhTW = {
   'agent.login.logout': '登出',
   'agent.login.logoutTitle': '要登出 {{provider}} 嗎？',
   'agent.login.logoutMessage': '對話會結束，之後需要重新登入才能使用代理程式。',
+  'agent.login.logoutClaudeCode': '這也會讓您登出這台電腦上的 Claude Code。',
+  'agent.login.logoutFailed': '無法確認是否已登出。請檢查登入狀態後再試一次。',
   'agent.login.waiting': '請在瀏覽器中完成登入，完成後此處會自動更新。',
   'agent.login.openBrowser': '在瀏覽器中開啟',
   'agent.login.copyCode': '複製代碼',

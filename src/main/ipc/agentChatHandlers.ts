@@ -320,6 +320,8 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
   })
 
   handle('agent:ui-context', (context: unknown): void => {
+    // 활성 탭이 없으면 렌더러가 null을 보낸다: 마지막으로 알린 탭을 잊는다
+    if (context === null) return deps.uiContext.clear()
     const { active: tab, selection, tabs } = uiContextSchema.parse(context)
     deps.uiContext.set({ active: tab, selection, tabs })
   })

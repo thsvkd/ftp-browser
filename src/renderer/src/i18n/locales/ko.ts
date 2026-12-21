@@ -389,6 +389,9 @@ export const ko = {
   'agent.login.logout': '로그아웃',
   'agent.login.logoutTitle': '{{provider}}에서 로그아웃하시겠습니까?',
   'agent.login.logoutMessage': '대화가 끝나며, 에이전트를 쓰려면 다시 로그인해야 합니다.',
+  'agent.login.logoutClaudeCode': '이 컴퓨터의 Claude Code에서도 로그아웃됩니다.',
+  'agent.login.logoutFailed':
+    '로그아웃됐는지 확인하지 못했습니다. 로그인 상태를 확인한 뒤 다시 시도하세요.',
   'agent.login.waiting': '브라우저에서 로그인을 마치세요. 마치면 이 화면이 갱신됩니다.',
   'agent.login.openBrowser': '브라우저에서 열기',
   'agent.login.copyCode': '코드 복사',

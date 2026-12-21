@@ -62,7 +62,7 @@ export function RightRail(): React.JSX.Element {
             {id === 'agent' && waiting > 0 && (
               <span
                 aria-label={t('agent.approval.waiting', { count: waiting })}
-                className="mono rounded-full bg-[var(--dg)] px-1.5 text-[11px] text-white"
+                className="mono rounded-full bg-[var(--dg)] px-1.5 text-[11px] text-[var(--dgx)]"
               >
                 {waiting}
               </span>

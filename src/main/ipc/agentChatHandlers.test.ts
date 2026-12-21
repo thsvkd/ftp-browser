@@ -586,7 +586,6 @@ describe('registerAgentChatHandlers', () => {
     it('refuses a malformed report from the window and keeps the last good one', async () => {
       await data('agent:ui-context', tabs())
       for (const bad of [
-        null,
         'x',
         {},
         { active: { kind: 'other', path: '/' }, selection: [], tabs: [] },
@@ -639,6 +638,20 @@ describe('registerAgentChatHandlers', () => {
       await expect(two).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
       expect(service.end).toHaveBeenCalledWith('claude')
       expect(await data('agent:approval-pending')).toEqual([])
+    })
+
+    // covers: Test-1633
+    it('forgets the reported tabs when the window says it has no active tab', async () => {
+      const opened = tmp()
+      listed.add(opened)
+      await data('agent:ui-context', {
+        active: { kind: 'local', path: opened },
+        selection: [],
+        tabs: [{ kind: 'local', path: opened }]
+      })
+      expect(uiContext.get()).toBeDefined()
+      expect((await invoke('agent:ui-context', null)).success).toBe(true)
+      expect(uiContext.get()).toBeUndefined()
     })
 
     // covers: Test-1609

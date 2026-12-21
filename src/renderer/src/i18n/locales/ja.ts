@@ -396,6 +396,9 @@ export const ja = {
   'agent.login.logoutTitle': '{{provider}} からサインアウトしますか?',
   'agent.login.logoutMessage':
     '会話が終了します。エージェントを使うには、もう一度サインインが必要です。',
+  'agent.login.logoutClaudeCode': 'このコンピューターの Claude Code からもサインアウトされます。',
+  'agent.login.logoutFailed':
+    'サインアウトできたか確認できませんでした。サインインの状態を確認して、もう一度お試しください。',
   'agent.login.waiting':
     'ブラウザーでサインインを完了してください。完了すると、この表示が更新されます。',
   'agent.login.openBrowser': 'ブラウザーで開く',

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import {
   Loader2,
   MessageSquarePlus,
@@ -54,7 +54,7 @@ function ModeSelect(): React.JSX.Element {
               'min-w-0 flex-1 truncate rounded px-2 py-1',
               preset === p
                 ? p === 'auto'
-                  ? 'bg-[var(--dg)] font-semibold text-white'
+                  ? 'bg-[var(--dg)] font-semibold text-[var(--dgx)]'
                   : 'bg-[var(--sf)] font-semibold shadow'
                 : 'text-[var(--mu)] hover:text-[var(--tx)]'
             )}
@@ -115,7 +115,15 @@ function Composer(): React.JSX.Element {
   const { setDraft, send, cancel } = useAgentStore.getState()
   const tab = useActiveTab()
   const area = useRef<HTMLTextAreaElement>(null)
+  const waiting = useAgentStore((s) => s.approvals.length)
+  const hadCards = useRef(waiting > 0)
   const busy = chat.running || chat.state === 'starting'
+  // 마지막 카드가 닫혀 그 단추가 사라지면 포커스가 갈 곳을 잃는다: 다른 곳에 있던 포커스는 두고 입력창으로 돌려준다
+  useEffect(() => {
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (hadCards.current && waiting === 0 && lost) area.current?.focus()
+    hadCards.current = waiting > 0
+  }, [waiting])
   const submit = (): void => {
     if (!busy && draft.trim()) void send(draft)
   }
@@ -200,6 +208,7 @@ export function AgentPanel(): React.JSX.Element {
         <div className="flex items-center gap-1.5">
           <select
             value={provider}
+            disabled={chat.state === 'starting'}
             aria-label={t('agent.providerLabel')}
             onChange={(e) => void chooseProvider(e.target.value as AgentProvider)}
             className="h-7 min-w-0 flex-1 rounded-md border border-[var(--bd2)] bg-[var(--sf)] px-1.5 text-[12.5px] focus:border-[var(--ac)] focus:outline-none"

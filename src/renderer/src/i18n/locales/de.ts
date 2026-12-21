@@ -417,6 +417,10 @@ export const de = {
   'agent.login.logoutTitle': 'Von {{provider}} abmelden?',
   'agent.login.logoutMessage':
     'Die Unterhaltung wird beendet, und Sie müssen sich erneut anmelden, um den Agenten zu verwenden.',
+  'agent.login.logoutClaudeCode':
+    'Dadurch werden Sie auch in Claude Code auf diesem Computer abgemeldet.',
+  'agent.login.logoutFailed':
+    'Die Abmeldung konnte nicht bestätigt werden. Prüfen Sie den Anmeldestatus und versuchen Sie es erneut.',
   'agent.login.waiting':
     'Schließen Sie die Anmeldung im Browser ab. Diese Anzeige wird danach aktualisiert.',
   'agent.login.openBrowser': 'Im Browser öffnen',

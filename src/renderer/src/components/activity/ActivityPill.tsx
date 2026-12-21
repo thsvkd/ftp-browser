@@ -142,7 +142,7 @@ export function ActivityPill(): React.JSX.Element {
           <span
             data-tone="danger"
             aria-hidden
-            className="mono flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--dg)] px-1 text-[10.5px] font-bold text-white"
+            className="mono flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--dg)] px-1 text-[10.5px] font-bold text-[var(--dgx)]"
           >
             {failed}
           </span>

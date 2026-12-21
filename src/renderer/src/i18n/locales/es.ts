@@ -412,6 +412,9 @@ export const es = {
   'agent.login.logoutTitle': '¿Cerrar sesión en {{provider}}?',
   'agent.login.logoutMessage':
     'La conversación termina y tendrás que iniciar sesión de nuevo para usar el agente.',
+  'agent.login.logoutClaudeCode': 'También se cerrará tu sesión de Claude Code en este equipo.',
+  'agent.login.logoutFailed':
+    'No se pudo confirmar que se haya cerrado la sesión. Revisa el estado de inicio de sesión e inténtalo de nuevo.',
   'agent.login.waiting':
     'Termina de iniciar sesión en el navegador. Esta pantalla se actualizará al acabar.',
   'agent.login.openBrowser': 'Abrir en el navegador',

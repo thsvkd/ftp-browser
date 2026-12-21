@@ -7,7 +7,11 @@ import { UI_CONTEXT_DEBOUNCE_MS, uiContextOf, useAgentUiContext } from './useAge
 
 const invoke = vi.fn(async () => ({ success: true }))
 const sent = (): unknown[][] => invokeCalls(invoke, 'agent:ui-context')
-const tick = (ms: number): void => void act(() => vi.advanceTimersByTime(ms))
+/** 시간을 보내고, 그 사이 끝난 IPC 응답까지 처리한다 */
+const tick = (ms: number): Promise<void> =>
+  act(async () => {
+    vi.advanceTimersByTime(ms)
+  })
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -51,32 +55,58 @@ describe('uiContextOf', () => {
 })
 
 describe('useAgentUiContext', () => {
-  it('sends once after the tabs have been quiet, not on every change', () => {
+  it('sends once after the tabs have been quiet, not on every change', async () => {
     // covers: Test-1604
     renderHook(() => useAgentUiContext())
     useTabsStore.getState().openTab({ side: 'local', path: '/one' })
-    tick(UI_CONTEXT_DEBOUNCE_MS - 10)
+    await tick(UI_CONTEXT_DEBOUNCE_MS - 10)
     useTabsStore.getState().openTab({ side: 'local', path: '/two' })
-    tick(UI_CONTEXT_DEBOUNCE_MS - 10)
+    await tick(UI_CONTEXT_DEBOUNCE_MS - 10)
     expect(sent()).toHaveLength(0)
-    tick(20)
+    await tick(20)
     expect(sent()).toHaveLength(1)
     expect((sent()[0][0] as { active: { path: string } }).active.path).toBe('/two')
   })
 
-  it('does not repeat an unchanged context, and stops listening on unmount', () => {
+  it('does not repeat an unchanged context, and stops listening on unmount', async () => {
     // covers: Test-1604
     useTabsStore.getState().openTab({ side: 'local', path: '/start' })
     const { unmount } = renderHook(() => useAgentUiContext())
-    tick(UI_CONTEXT_DEBOUNCE_MS)
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
     const first = sent().length
     expect(first).toBe(1)
     useTabsStore.setState({ split: useTabsStore.getState().split })
-    tick(UI_CONTEXT_DEBOUNCE_MS)
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
     expect(sent()).toHaveLength(first)
     unmount()
     useTabsStore.getState().openTab({ side: 'local', path: '/late' })
-    tick(UI_CONTEXT_DEBOUNCE_MS * 2)
+    await tick(UI_CONTEXT_DEBOUNCE_MS * 2)
     expect(sent()).toHaveLength(first)
+  })
+
+  it('does not count a send as done until main answered, so a failed one is tried again', async () => {
+    // covers: Test-1633
+    useTabsStore.getState().openTab({ side: 'local', path: '/start' })
+    renderHook(() => useAgentUiContext())
+    invoke.mockImplementationOnce(async () => ({ success: false }))
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(1)
+    useTabsStore.setState({ split: useTabsStore.getState().split })
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(2)
+    useTabsStore.setState({ split: useTabsStore.getState().split })
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent()).toHaveLength(2)
+  })
+
+  it('tells main to forget the tabs when there is no active tab any more', async () => {
+    // covers: Test-1633
+    useTabsStore.getState().openTab({ side: 'local', path: '/start' })
+    renderHook(() => useAgentUiContext())
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent().at(-1)?.[0]).toMatchObject({ active: { path: '/start' } })
+    act(() => useTabsStore.setState({ tabs: [], activeId: 'gone' }))
+    await tick(UI_CONTEXT_DEBOUNCE_MS)
+    expect(sent().at(-1)).toEqual([null])
   })
 })

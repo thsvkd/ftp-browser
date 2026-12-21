@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef } from 'react'
 import { Ban, Check, CircleAlert, Clock, Loader2, X } from 'lucide-react'
 import { useT, type MessageKey } from '@renderer/i18n'
 import { parseBlocks, parseInline } from '@renderer/lib/agentText'
@@ -45,7 +45,8 @@ function Markdown({ text }: { text: string }): React.JSX.Element {
   )
 }
 
-function Row({ m }: { m: AgentMessage }): React.JSX.Element {
+// 메시지는 바뀐 것만 새 객체가 되므로, 스트리밍 중에 앞선 메시지를 다시 그리지 않는다
+const Row = memo(function Row({ m }: { m: AgentMessage }): React.JSX.Element {
   const t = useT()
   if (m.kind === 'user')
     return (
@@ -87,12 +88,13 @@ function Row({ m }: { m: AgentMessage }): React.JSX.Element {
       </span>
     </li>
   )
-}
+})
 
 /** 메시지 목록. 새 내용이 오면 맨 아래로 따라가고, 사용자가 위로 올려 두었으면 그대로 둔다. */
 export function AgentMessages(): React.JSX.Element {
   const t = useT()
   const messages = useAgentStore((s) => s.messages)
+  const running = useAgentStore((s) => s.chat.running)
   const box = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const tail = messages[messages.length - 1]
@@ -117,7 +119,13 @@ export function AgentMessages(): React.JSX.Element {
       className="min-h-0 flex-1 overflow-y-auto px-3 py-2"
     >
       {messages.length ? (
-        <ul role="log" aria-label={t('agent.messages')} className="flex flex-col gap-2">
+        // 응답이 흐르는 동안은 바쁨으로 알려, 스크린 리더가 글 조각마다 읽지 않고 끝난 뒤에 알리게 한다
+        <ul
+          role="log"
+          aria-busy={running}
+          aria-label={t('agent.messages')}
+          className="flex flex-col gap-2"
+        >
           {messages.map((m) => (
             <Row key={m.id} m={m} />
           ))}

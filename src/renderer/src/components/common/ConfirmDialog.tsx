@@ -13,7 +13,8 @@ export function ConfirmDialog(): React.JSX.Element | null {
   useEffect(() => {
     if (!request) return
     const previous = document.activeElement as HTMLElement | null
-    confirmRef.current?.focus()
+    const initial = request.focusCancel ? cancelRef : confirmRef
+    initial.current?.focus()
     return () => previous?.focus()
   }, [request])
 
@@ -77,7 +78,7 @@ export function ConfirmDialog(): React.JSX.Element | null {
             onClick={() => settle(true)}
             className={`rounded-md px-4 py-1.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-offset-1 ${
               request.destructive
-                ? 'bg-[var(--dg)] text-white hover:brightness-110 focus:ring-[var(--dg)]'
+                ? 'bg-[var(--dg)] text-[var(--dgx)] hover:brightness-110 focus:ring-[var(--dg)]'
                 : 'bg-[var(--ac)] text-[var(--acx)] hover:brightness-110 focus:ring-[var(--ac)]'
             }`}
           >

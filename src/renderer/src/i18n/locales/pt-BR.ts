@@ -408,6 +408,10 @@ export const ptBR = {
   'agent.login.logoutTitle': 'Sair de {{provider}}?',
   'agent.login.logoutMessage':
     'A conversa termina, e você precisará entrar de novo para usar o agente.',
+  'agent.login.logoutClaudeCode':
+    'Isso também encerra a sua sessão no Claude Code neste computador.',
+  'agent.login.logoutFailed':
+    'Não foi possível confirmar que você saiu. Verifique o estado do login e tente novamente.',
   'agent.login.waiting':
     'Conclua o login no navegador. Esta tela é atualizada quando você terminar.',
   'agent.login.openBrowser': 'Abrir no navegador',

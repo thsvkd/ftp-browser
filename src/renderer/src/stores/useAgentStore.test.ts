@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
+import { toast } from 'sonner'
 import { en } from '@renderer/i18n/locales/en'
 import { useConfirmStore } from '@renderer/stores/useConfirmStore'
 import { useLayoutStore } from '@renderer/stores/useLayoutStore'
@@ -10,7 +11,17 @@ import {
   stubAgentApi,
   type AgentApi
 } from '@renderer/components/agent/agentTestHarness'
-import { connectAgentBridge, errorText, toggleAgent, useAgentStore } from './useAgentStore'
+import {
+  MAX_LOGIN_LINES,
+  MAX_MESSAGES,
+  MAX_MESSAGE_CHARS,
+  connectAgentBridge,
+  errorText,
+  toggleAgent,
+  useAgentStore
+} from './useAgentStore'
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const store = useAgentStore
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
@@ -28,7 +39,7 @@ async function answer(confirmed: boolean): Promise<void> {
 }
 
 /** `window.api`를 새 답으로 바꾸고 이벤트 구독도 새로 건다 */
-async function useApi(replies: Record<string, unknown> = {}): Promise<void> {
+async function withApi(replies: Record<string, unknown> = {}): Promise<void> {
   off?.()
   api = stubAgentApi({ 'agent:state': { provider: null, state: null, running: false }, ...replies })
   off = connectAgentBridge()
@@ -36,8 +47,9 @@ async function useApi(replies: Record<string, unknown> = {}): Promise<void> {
 }
 
 beforeEach(async () => {
+  vi.mocked(toast.error).mockClear()
   resetAgentStore()
-  await useApi()
+  await withApi()
 })
 afterEach(() => {
   off()
@@ -72,7 +84,7 @@ describe('chat stream', () => {
   it('lets the runner events, not the pending send, decide whether the input is usable', async () => {
     // covers: Test-1587
     let finish: (v: unknown) => void = () => undefined
-    await useApi({
+    await withApi({
       'agent:state': { provider: 'claude', state: 'ready', running: false },
       'agent:start': { ok: true },
       'agent:send': () => new Promise((resolve) => (finish = resolve))
@@ -109,7 +121,7 @@ describe('chat stream', () => {
 
   it('starts the conversation first when none is open, and says why when it cannot', async () => {
     // covers: Test-1587
-    await useApi({
+    await withApi({
       'agent:state': { provider: null, state: null, running: false },
       'agent:start': { ok: false, code: 'START_FAILED', message: 'boom' }
     })
@@ -142,7 +154,7 @@ describe('error codes', () => {
 
   it('shows the sentence in the conversation when a send fails and asks main for the state', async () => {
     // covers: Test-1588
-    await useApi({
+    await withApi({
       'agent:state': { provider: 'claude', state: 'ready', running: false },
       'agent:send': { ok: false, code: 'BUSY', message: 'still answering' }
     })
@@ -157,7 +169,7 @@ describe('window reload', () => {
   it('restores the conversation state, the waiting cards and the session allowances', async () => {
     // covers: Test-1593
     store.setState({ railTab: 'info' })
-    await useApi({
+    await withApi({
       'agent:state': { provider: 'codex', state: 'running', running: true },
       'agent:approval-pending': [request({ id: 'old' })],
       'agent:grants': [
@@ -184,7 +196,7 @@ describe('window reload', () => {
 describe('approvals', () => {
   it('adds a card once, drops it when it closes for any reason, and re-reads the grants on a grants event', async () => {
     // covers: Test-1592, Test-1595
-    await useApi({
+    await withApi({
       'agent:grants': [{ id: 'g', tool: 'rename', risk: 'write', server: 's', dir: '/d' }]
     })
     const gate = (event: unknown): void => api.emit('agent:approval', event)
@@ -209,7 +221,7 @@ describe('approvals', () => {
 
   it('answers through agent:approval-respond and forgets a card main says is already closed', async () => {
     // covers: Test-1591
-    await useApi({ 'agent:approval-respond': false })
+    await withApi({ 'agent:approval-respond': false })
     store.setState({ approvals: [request({ id: 'x' }), request({ id: 'y' })] })
     await store.getState().respond('x', 'deny')
     expect(api.calls('agent:approval-respond')).toEqual([['x', 'deny']])
@@ -227,7 +239,7 @@ describe('approvals', () => {
 
   it('revokes a session allowance and re-reads the list', async () => {
     // covers: Test-1595
-    await useApi({ 'agent:grants': [], 'agent:revoke-grant': true })
+    await withApi({ 'agent:grants': [], 'agent:revoke-grant': true })
     store.setState({
       grants: [{ id: 'g', tool: 'rename', risk: 'write', server: 's', dir: '/d' }]
     })
@@ -240,7 +252,7 @@ describe('approvals', () => {
 describe('approval mode', () => {
   it('turns on Auto only after the dialog, and sends confirmed: true only then', async () => {
     // covers: Test-1594, Test-1427
-    await useApi({ 'agent:set-preset': { preset: 'auto', overrides: {} } })
+    await withApi({ 'agent:set-preset': { preset: 'auto', overrides: {} } })
     const refused = store.getState().changePreset('auto')
     await answer(false)
     await refused
@@ -256,7 +268,7 @@ describe('approval mode', () => {
 
   it('needs no dialog for the safer presets', async () => {
     // covers: Test-1594
-    await useApi({ 'agent:set-preset': { preset: 'edit', overrides: {} } })
+    await withApi({ 'agent:set-preset': { preset: 'edit', overrides: {} } })
     await store.getState().changePreset('edit')
     expect(useConfirmStore.getState().request).toBeNull()
     expect(api.calls('agent:set-preset')).toEqual([['edit']])
@@ -264,7 +276,7 @@ describe('approval mode', () => {
 
   it('confirms turning off the question for overwrite and delete, but not for the other steps', async () => {
     // covers: Test-1594
-    await useApi({ 'agent:set-override': { preset: 'all', overrides: {} } })
+    await withApi({ 'agent:set-override': { preset: 'all', overrides: {} } })
     const del = store.getState().changeOverride('delete', true)
     await answer(true)
     await del
@@ -284,14 +296,41 @@ describe('approval mode', () => {
 
   it('goes back to Ask all and clears the turned-off questions in one step', async () => {
     // covers: Test-1427
-    await useApi({ 'agent:set-preset': { preset: 'all', overrides: {} }, 'agent:set-override': {} })
+    await withApi({
+      'agent:set-preset': { preset: 'all', overrides: {} },
+      'agent:set-override': {}
+    })
     store.setState({
       policy: { preset: 'auto', overrides: { delete: true, overwrite: true, read: false } }
     })
     await store.getState().restoreAskAll()
     expect(api.calls('agent:set-preset')).toEqual([['all']])
     expect(api.calls('agent:set-override')).toEqual([
-      ['overwrite', null],
+      ['delete', null],
+      ['overwrite', null]
+    ])
+  })
+})
+
+describe('going back to Ask all', () => {
+  it('turns off every step the user switched on, the upload step that reads files included', async () => {
+    // covers: Test-1626
+    await withApi({
+      'agent:set-preset': { preset: 'all', overrides: {} },
+      'agent:set-override': {}
+    })
+    store.setState({
+      policy: {
+        preset: 'edit',
+        overrides: { read: true, write: true, upload: true, overwrite: false, delete: true }
+      }
+    })
+    await store.getState().restoreAskAll()
+    expect(api.calls('agent:set-preset')).toEqual([['all']])
+    expect(api.calls('agent:set-override')).toEqual([
+      ['read', null],
+      ['write', null],
+      ['upload', null],
       ['delete', null]
     ])
   })
@@ -300,7 +339,7 @@ describe('approval mode', () => {
 describe('provider and sign-in', () => {
   it('asks before ending the open conversation to switch provider, and keeps it when declined', async () => {
     // covers: Test-1596
-    await useApi({ 'agent:status': { installed: true, login: 'logged-in' } })
+    await withApi({ 'agent:status': { installed: true, login: 'logged-in' } })
     store.setState({ chat: { provider: 'claude', state: 'ready', running: false } })
     store.setState({ messages: [{ id: 1, kind: 'user', text: 'hi' }] })
 
@@ -320,7 +359,7 @@ describe('provider and sign-in', () => {
 
   it('switches without a question when no conversation is open', async () => {
     // covers: Test-1596
-    await useApi({ 'agent:status': { installed: false, login: 'unknown' } })
+    await withApi({ 'agent:status': { installed: false, login: 'unknown' } })
     await store.getState().chooseProvider('codex')
     expect(useConfirmStore.getState().request).toBeNull()
     expect(store.getState().provider).toBe('codex')
@@ -329,7 +368,7 @@ describe('provider and sign-in', () => {
   it('collects the CLI output while signing in and reports the result', async () => {
     // covers: Test-1589
     let finish: (v: unknown) => void = () => undefined
-    await useApi({
+    await withApi({
       'agent:login': () => new Promise((resolve) => (finish = resolve)),
       'agent:status': { installed: true, login: 'logged-in' }
     })
@@ -350,7 +389,7 @@ describe('provider and sign-in', () => {
 
   it('reports a cancelled sign-in, and cancel goes to agent:login-cancel', async () => {
     // covers: Test-1589
-    await useApi({ 'agent:login': { login: 'logged-out', cancelled: true } })
+    await withApi({ 'agent:login': { login: 'logged-out', cancelled: true } })
     await store.getState().signIn('claude')
     expect(store.getState().login?.result).toBe('cancelled')
     await store.getState().cancelSignIn()
@@ -359,7 +398,7 @@ describe('provider and sign-in', () => {
 
   it('signs out after a dialog and drops that provider’s conversation', async () => {
     // covers: Test-1586
-    await useApi({
+    await withApi({
       'agent:logout': 'logged-out',
       'agent:status': { installed: true, login: 'logged-out' }
     })
@@ -378,6 +417,189 @@ describe('provider and sign-in', () => {
     expect(api.calls('agent:logout')).toEqual([['claude']])
     expect(store.getState()).toMatchObject({ messages: [], chat: { provider: null } })
     expect(store.getState().status.claude?.login).toBe('logged-out')
+  })
+})
+
+describe('signing out', () => {
+  const messageOf = async (provider: 'claude' | 'codex'): Promise<string | undefined> => {
+    const done = store.getState().signOut(provider)
+    await settle()
+    const message = useConfirmStore.getState().request?.message
+    await answer(false)
+    await done
+    return message
+  }
+
+  it('says Claude’s sign-out also signs out Claude Code on this computer, and Codex’s does not', async () => {
+    // covers: Test-1628
+    expect(await messageOf('claude')).toContain(en['agent.login.logoutClaudeCode'])
+    expect(await messageOf('codex')).toBe(en['agent.login.logoutMessage'])
+  })
+
+  it('reports it when the state read after the sign-out is not "signed out", or the call fails', async () => {
+    // covers: Test-1628
+    const signOutWith = async (reply: unknown): Promise<void> => {
+      await withApi({ 'agent:logout': reply })
+      const done = store.getState().signOut('claude')
+      await answer(true)
+      await done
+    }
+    await signOutWith('unknown')
+    await signOutWith('logged-in')
+    expect(toast.error).toHaveBeenCalledTimes(2)
+    expect(toast.error).toHaveBeenCalledWith(en['agent.login.logoutFailed'], expect.anything())
+
+    vi.mocked(toast.error).mockClear()
+    await withApi({ 'agent:logout': () => Promise.reject(new Error('down')) })
+    const failed = store.getState().signOut('codex')
+    await answer(true)
+    await failed
+    expect(toast.error).toHaveBeenCalledWith(en['agent.login.logoutFailed'], {
+      description: 'down'
+    })
+
+    vi.mocked(toast.error).mockClear()
+    await withApi({ 'agent:logout': 'logged-out' })
+    const fine = store.getState().signOut('codex')
+    await answer(true)
+    await fine
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('opening the conversation', () => {
+  it('fixes the provider while it opens and refuses a switch or a second message until it has', async () => {
+    // covers: Test-1629
+    let started: (v: unknown) => void = () => undefined
+    await withApi({
+      'agent:start': () => new Promise((resolve) => (started = resolve)),
+      'agent:send': { ok: true, stopReason: 'end_turn' },
+      'agent:status': { installed: true, login: 'logged-in' }
+    })
+    const sending = store.getState().send('hi')
+    await settle()
+    expect(store.getState().chat).toMatchObject({ provider: 'claude', state: 'starting' })
+    await store.getState().chooseProvider('codex')
+    expect(useConfirmStore.getState().request).toBeNull()
+    expect(store.getState().provider).toBe('claude')
+    await store.getState().send('again')
+    started({ ok: true })
+    await sending
+    expect(api.calls('agent:start')).toEqual([['claude']])
+    expect(api.calls('agent:send')).toEqual([['hi']])
+    expect(text()).toEqual(['hi'])
+  })
+
+  it('lets go of the provider when the conversation cannot be opened at all', async () => {
+    // covers: Test-1629
+    await withApi({
+      'agent:start': () => Promise.reject(new Error('down')),
+      'agent:state': () => Promise.reject(new Error('down'))
+    })
+    await store.getState().send('hi')
+    expect(store.getState().chat).toEqual({ provider: null, state: null, running: false })
+    expect(text().at(-1)).toBe(errorText('ERROR', 'down'))
+  })
+})
+
+describe('the first read after a reload', () => {
+  const gate = (event: unknown): void => api.emit('agent:approval', event)
+
+  it('does not bring back a card that closed meanwhile, and keeps one that arrived meanwhile', async () => {
+    // covers: Test-1630
+    let snapshot: (v: unknown) => void = () => undefined
+    await withApi({
+      'agent:approval-pending': () => new Promise((resolve) => (snapshot = resolve))
+    })
+    gate({ type: 'request', request: request({ id: 'new' }) })
+    gate({ type: 'request', request: request({ id: 'gone' }) })
+    gate({ type: 'closed', id: 'gone', reason: 'answered' })
+    snapshot([request({ id: 'old' }), request({ id: 'gone' })])
+    await settle()
+    expect(store.getState().approvals.map((a) => a.id)).toEqual(['old', 'new'])
+  })
+
+  it('does not let the policy it read overwrite one the user changed since', async () => {
+    // covers: Test-1630
+    let snapshot: (v: unknown) => void = () => undefined
+    await withApi({
+      'agent:policy': () => new Promise((resolve) => (snapshot = resolve)),
+      'agent:set-preset': { preset: 'edit', overrides: {} }
+    })
+    await store.getState().changePreset('edit')
+    snapshot({ preset: 'all', overrides: {} })
+    await settle()
+    expect(store.getState().policy.preset).toBe('edit')
+  })
+
+  it('does not let the conversation state it read overwrite one an event already reported', async () => {
+    // covers: Test-1630
+    let snapshot: (v: unknown) => void = () => undefined
+    await withApi({ 'agent:state': () => new Promise((resolve) => (snapshot = resolve)) })
+    api.emit('agent:runner-event', {
+      provider: 'claude',
+      event: { type: 'state', state: 'running' }
+    })
+    snapshot({ provider: 'claude', state: 'ready', running: false })
+    await settle()
+    expect(store.getState().chat).toMatchObject({ state: 'running', running: true })
+  })
+
+  it('applies each answer as it arrives instead of waiting for the slowest one', async () => {
+    // covers: Test-1630
+    await withApi({
+      'agent:state': () => new Promise(() => undefined),
+      'agent:policy': { preset: 'edit', overrides: {} },
+      'agent:approval-pending': [request({ id: 'old' })]
+    })
+    expect(store.getState().policy.preset).toBe('edit')
+    expect(store.getState().approvals.map((a) => a.id)).toEqual(['old'])
+  })
+})
+
+describe('a long conversation', () => {
+  const run = (event: unknown): void =>
+    api.emit('agent:runner-event', { provider: 'claude', event })
+
+  it('keeps the latest 2,000 messages and cuts one message at 200,000 characters', () => {
+    // covers: Test-1633
+    for (let i = 0; i < MAX_MESSAGES + 100; i++) run({ type: 'rejected', title: `t${i}` })
+    const { messages } = store.getState()
+    expect(messages).toHaveLength(MAX_MESSAGES)
+    expect(text()[0]).toBe('t100')
+    expect(text().at(-1)).toBe(`t${MAX_MESSAGES + 99}`)
+
+    store.setState({ messages: [] })
+    run({ type: 'text', text: 'a'.repeat(150_000) })
+    run({ type: 'text', text: 'b'.repeat(150_000) })
+    const [only] = store.getState().messages
+    expect('text' in only && only.text.length).toBe(MAX_MESSAGE_CHARS)
+    expect(store.getState().messages).toHaveLength(1)
+  })
+})
+
+describe('what the stream can do to the panel', () => {
+  it('keeps only the latest sign-in lines', async () => {
+    // covers: Test-1636
+    await withApi({ 'agent:login': () => new Promise(() => undefined) })
+    void store.getState().signIn('claude')
+    await settle()
+    for (let i = 0; i < MAX_LOGIN_LINES + 10; i++)
+      api.emit('agent:login-output', { provider: 'claude', line: `line ${i}` })
+    const { lines } = store.getState().login!
+    expect(lines).toHaveLength(MAX_LOGIN_LINES)
+    expect(lines[0]).toBe('line 10')
+    expect(lines.at(-1)).toBe(`line ${MAX_LOGIN_LINES + 9}`)
+  })
+
+  it('says the sign-in is needed when the agent reports it, and stops treating the turn as running', () => {
+    // covers: Test-1636
+    const run = (event: unknown): void =>
+      api.emit('agent:runner-event', { provider: 'claude', event })
+    run({ type: 'state', state: 'running' })
+    run({ type: 'state', state: 'login-required' })
+    expect(store.getState().chat).toMatchObject({ state: 'login-required', running: false })
+    expect(text()).toEqual([errorText('LOGIN_REQUIRED')])
   })
 })
 

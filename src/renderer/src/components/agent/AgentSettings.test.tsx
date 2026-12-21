@@ -9,7 +9,7 @@ import { resetAgentStore, stubAgentApi, type AgentApi } from './agentTestHarness
 
 let api: AgentApi
 const FOLDERS = { defaults: ['/Users/me/Documents', '/Users/me/Downloads'], folders: ['/data/x'] }
-const draw = async (replies: Record<string, unknown> = {}): Promise<void> => {
+const draw = async (replies: Record<string, unknown> = {}, ready = '/data/x'): Promise<void> => {
   api = stubAgentApi({
     'agent:allowed-folders': FOLDERS,
     'agent:status': { installed: true, login: 'logged-in' },
@@ -21,7 +21,7 @@ const draw = async (replies: Record<string, unknown> = {}): Promise<void> => {
       <ConfirmDialog />
     </>
   )
-  await screen.findByText('/data/x')
+  await screen.findByText(ready)
 }
 
 beforeEach(() => resetAgentStore())
@@ -96,6 +96,28 @@ describe('allowed folders', () => {
       en['agent.folders.reject.NOT_A_FOLDER'].replace('{{path}}', '/a.txt')
     ])
     expect(lines.every((l) => !l?.startsWith('agent.'))).toBe(true)
+  })
+})
+
+describe('removing folders quickly', () => {
+  it('saves one change after the other from the latest list, so a second removal keeps the first', async () => {
+    // covers: Test-1631
+    const two = { defaults: [], folders: ['/data/a', '/data/b'] }
+    await draw(
+      {
+        'agent:allowed-folders': two,
+        'agent:set-allowed-folders': async (paths: unknown) => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          return { ...two, folders: paths }
+        }
+      },
+      '/data/a'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Remove /data/a' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove /data/b' }))
+    await waitFor(() => expect(api.calls('agent:set-allowed-folders')).toHaveLength(2))
+    expect(api.calls('agent:set-allowed-folders')).toEqual([[['/data/b']], [[]]])
+    await waitFor(() => expect(useAgentStore.getState().folders?.folders).toEqual([]))
   })
 })
 

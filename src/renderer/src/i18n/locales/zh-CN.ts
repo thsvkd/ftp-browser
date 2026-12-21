@@ -378,6 +378,8 @@ export const zhCN = {
   'agent.login.logout': '退出登录',
   'agent.login.logoutTitle': '要退出 {{provider}} 的登录吗？',
   'agent.login.logoutMessage': '对话会结束，之后需要重新登录才能使用智能体。',
+  'agent.login.logoutClaudeCode': '这也会让你退出这台电脑上的 Claude Code。',
+  'agent.login.logoutFailed': '无法确认是否已退出登录。请检查登录状态后重试。',
   'agent.login.waiting': '请在浏览器中完成登录，完成后此处会自动更新。',
   'agent.login.openBrowser': '在浏览器中打开',
   'agent.login.copyCode': '复制代码',

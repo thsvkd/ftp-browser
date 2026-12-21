@@ -46,7 +46,11 @@ export interface FloatRect {
 }
 
 export const MAX_LOGIN_LINES = 20
+/** 긴 대화에서 화면이 느려지지 않게: 남기는 메시지 수와 한 메시지의 글자 수 */
+export const MAX_MESSAGES = 2000
+export const MAX_MESSAGE_CHARS = 200_000
 const DEFAULT_POLICY: Policy = { preset: 'all', overrides: {} }
+const IDLE: AgentChatState = { provider: null, state: null, running: false }
 
 interface AgentStore {
   /** 화면에서 고른 제공자. 대화가 열려 있으면 그 제공자와 같다. */
@@ -82,13 +86,17 @@ interface AgentStore {
   revokeGrant: (id: string) => Promise<void>
   changePreset: (preset: Preset) => Promise<void>
   changeOverride: (risk: Risk, auto: boolean | null) => Promise<void>
-  /** "모두 확인으로 돌아가기": 자동 프리셋과 덮어쓰기·삭제의 확인 끄기를 푼다(B10) */
+  /** "모두 확인으로 돌아가기": 자동 프리셋과 켜 둔 단계별 자동 승인 전부를 푼다(B10) */
   restoreAskAll: () => Promise<void>
   loadFolders: () => Promise<void>
   saveFolders: (paths: string[]) => Promise<AllowedFolders | null>
 }
 
 let seq = 0
+/** 정책을 바꾼 횟수: 다시 읽은 정책이 그 사이 사용자가 바꾼 정책을 덮지 않게 한다 */
+let policyEpoch = 0
+const append = (list: AgentMessage[], m: AgentMessage): AgentMessage[] =>
+  [...list, m].slice(-MAX_MESSAGES)
 const note = (kind: 'note' | 'rejected', text: string): AgentMessage => ({
   id: ++seq,
   kind,
@@ -149,14 +157,15 @@ const askDanger = (kind: keyof typeof DANGER): Promise<boolean> =>
     title: t(DANGER[kind].title),
     message: t(DANGER[kind].message),
     confirmLabel: t('agent.confirm.proceed'),
-    destructive: true
+    destructive: true,
+    focusCancel: true
   })
 
 export const useAgentStore = create<AgentStore>()(
   persist(
     (set, get) => {
       const push = (m: AgentMessage): void => {
-        set((s) => ({ messages: [...s.messages, m] }))
+        set((s) => ({ messages: append(s.messages, m) }))
       }
       const fail = (code: string, message?: string): void =>
         push(note('note', errorText(code, message)))
@@ -168,6 +177,7 @@ export const useAgentStore = create<AgentStore>()(
         channel: 'agent:set-preset' | 'agent:set-override',
         ...args: unknown[]
       ): Promise<void> => {
+        policyEpoch++
         const r = await call<Policy>(channel, ...args)
         if (r.ok) set({ policy: r.data })
         else toast.error(t('agent.error.policy'), { description: r.error })
@@ -177,7 +187,7 @@ export const useAgentStore = create<AgentStore>()(
         provider: 'claude',
         status: {},
         login: null,
-        chat: { provider: null, state: null, running: false },
+        chat: IDLE,
         messages: [],
         draft: '',
         approvals: [],
@@ -219,21 +229,27 @@ export const useAgentStore = create<AgentStore>()(
         signOut: async (provider) => {
           const ok = await confirmDialog({
             title: t('agent.login.logoutTitle', { provider: t(`agent.provider.${provider}`) }),
-            message: t('agent.login.logoutMessage'),
+            // Claude의 로그아웃은 앱 전용 홈 없이 이 컴퓨터의 기본 로그인을 지운다(Codex는 앱 전용 홈이라 해당 없음)
+            message:
+              provider === 'claude'
+                ? `${t('agent.login.logoutMessage')} ${t('agent.login.logoutClaudeCode')}`
+                : t('agent.login.logoutMessage'),
             confirmLabel: t('agent.login.logout'),
             destructive: true
           })
           if (!ok) return
-          const r = await call('agent:logout', provider)
-          if (!r.ok) toast.error(t('agent.error.policy'), { description: r.error })
+          const r = await call<LoginState>('agent:logout', provider)
+          // 로그아웃 뒤에도 로그아웃으로 읽히지 않으면(unknown 포함) 끝난 것으로 알리지 않는다
+          if (!r.ok || r.data !== 'logged-out')
+            toast.error(t('agent.login.logoutFailed'), { description: r.ok ? undefined : r.error })
           // main이 그 제공자의 대화를 끝냈다
-          if (get().chat.provider === provider)
-            set({ messages: [], chat: { provider: null, state: null, running: false } })
+          if (get().chat.provider === provider) set({ messages: [], chat: IDLE })
           await get().refreshStatus(provider)
         },
 
         chooseProvider: async (provider) => {
-          if (provider === get().provider) return
+          // 대화를 여는 중에는 제공자를 바꾸지 못한다: 선택과 전송 대상이 어긋난다
+          if (provider === get().provider || get().chat.state === 'starting') return
           // 두 제공자는 동시에 대화하지 않는다: 열린 대화는 끝내야 한다
           if (get().chat.provider) {
             const ok = await confirmDialog({
@@ -251,7 +267,7 @@ export const useAgentStore = create<AgentStore>()(
         send: async (text) => {
           const { provider, chat } = get()
           const body = text.trim()
-          if (!body || chat.running) return
+          if (!body || chat.running || chat.state === 'starting') return
           set({ draft: '' })
           push({ id: ++seq, kind: 'user', text: body })
           if (
@@ -260,9 +276,15 @@ export const useAgentStore = create<AgentStore>()(
             chat.state === 'stopped' ||
             chat.state === 'login-required'
           ) {
+            // 여는 동안 제공자를 고정한다: 그 사이 선택이 바뀌어도 시작과 전송이 같은 제공자를 향한다
+            set({ chat: { provider, state: 'starting', running: false } })
             const start = await call<AgentStartResult>('agent:start', provider)
-            if (!start.ok) return fail('ERROR', start.error)
+            if (!start.ok) {
+              set({ chat: IDLE })
+              return fail('ERROR', start.error)
+            }
             if (!start.data.ok) {
+              set({ chat: IDLE })
               fail(start.data.code, start.data.message)
               return syncState()
             }
@@ -279,7 +301,7 @@ export const useAgentStore = create<AgentStore>()(
         },
         newConversation: async () => {
           await call('agent:end')
-          set({ messages: [], chat: { provider: null, state: null, running: false } })
+          set({ messages: [], chat: IDLE })
         },
 
         respond: async (id, answer) => {
@@ -315,7 +337,8 @@ export const useAgentStore = create<AgentStore>()(
         restoreAskAll: async () => {
           const { preset, overrides } = get().policy
           if (preset !== 'all') await get().changePreset('all')
-          for (const risk of ['overwrite', 'delete'] as const)
+          // 사용자가 켠 단계별 자동 승인은 모두 푼다: 파일 내용을 모델에 보내는 업로드 단계(`local_read_text_file`)도 포함한다
+          for (const risk of Object.keys(overrides) as Risk[])
             if (overrides[risk] === true) await get().changeOverride(risk, null)
         },
 
@@ -355,14 +378,18 @@ export function connectAgentBridge(): () => void {
     if (r.ok && Array.isArray(r.data)) set({ grants: r.data })
   }
 
+  const closed = new Set<string>()
+  const epoch = policyEpoch
+  let stateSeen = false
   const offs = [
     window.api.on('agent:runner-event', (...args) => {
       const { event } = args[0] as AgentRunnerEvent
+      if (event.type === 'state') stateSeen = true
       set((s) => {
         if (event.type === 'state') {
           const messages =
             event.state === 'login-required'
-              ? [...s.messages, note('note', errorText('LOGIN_REQUIRED'))]
+              ? append(s.messages, note('note', errorText('LOGIN_REQUIRED')))
               : s.messages
           return {
             messages,
@@ -373,9 +400,18 @@ export function connectAgentBridge(): () => void {
           const last = s.messages[s.messages.length - 1]
           if (last?.kind === 'agent')
             return {
-              messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }]
+              messages: [
+                ...s.messages.slice(0, -1),
+                { ...last, text: (last.text + event.text).slice(0, MAX_MESSAGE_CHARS) }
+              ]
             }
-          return { messages: [...s.messages, { id: ++seq, kind: 'agent', text: event.text }] }
+          return {
+            messages: append(s.messages, {
+              id: ++seq,
+              kind: 'agent',
+              text: event.text.slice(0, MAX_MESSAGE_CHARS)
+            })
+          }
         }
         if (event.type === 'tool') {
           const at = s.messages.findIndex((m) => m.kind === 'tool' && m.toolId === event.id)
@@ -389,10 +425,10 @@ export function connectAgentBridge(): () => void {
           }
           return {
             messages:
-              at >= 0 ? s.messages.map((m, i) => (i === at ? next : m)) : [...s.messages, next]
+              at >= 0 ? s.messages.map((m, i) => (i === at ? next : m)) : append(s.messages, next)
           }
         }
-        return { messages: [...s.messages, note('rejected', event.title)] }
+        return { messages: append(s.messages, note('rejected', event.title)) }
       })
     }),
     window.api.on('agent:login-output', (...args) => {
@@ -414,44 +450,45 @@ export function connectAgentBridge(): () => void {
         )
         // 가려진 패널 뒤에서 승인을 기다리며 멈추지 않도록 카드가 오면 패널을 보인다
         revealAgent()
-      } else set((s) => ({ approvals: s.approvals.filter((a) => a.id !== event.id) }))
+      } else {
+        closed.add(event.id)
+        set((s) => ({ approvals: s.approvals.filter((a) => a.id !== event.id) }))
+      }
     })
   ]
 
-  void (async () => {
-    const [state, pending, policy] = await Promise.all([
-      call<AgentChatState>('agent:state'),
-      call<ApprovalRequest[]>('agent:approval-pending'),
-      call<Policy>('agent:policy'),
-      refreshGrants()
-    ])
+  // 이벤트는 위에서 이미 걸었다. 스냅샷은 도착하는 대로 따로 적용하고, 그 뒤에 도착한 이벤트가 이기게 합친다:
+  // 그사이 닫힌 카드는 되살리지 않고, 그사이 받은 카드와 바꾼 정책과 받은 대화 상태는 덮어쓰지 않는다.
+  const restore = <T>(
+    channel: Parameters<typeof window.api.invoke>[0],
+    apply: (data: T) => void
+  ): void => void call<T>(channel).then((r) => r.ok && r.data && apply(r.data))
+  restore<AgentChatState>('agent:state', (chat) => {
+    if (stateSeen) return
     set((s) => ({
-      ...(state.ok && state.data
-        ? {
-            chat: state.data,
-            provider: state.data.provider ?? s.provider,
-            // 열려 있던 대화의 기록은 새로 고침으로 사라졌다
-            messages:
-              state.data.provider && s.messages.length === 0
-                ? [note('note', t('agent.restored'))]
-                : s.messages
-          }
-        : {}),
-      // 복원한 목록과 그사이 받은 카드를 합친다
-      ...(pending.ok && Array.isArray(pending.data)
-        ? {
-            approvals: [
-              ...pending.data,
-              ...s.approvals.filter((a) => !pending.data.some((p) => p.id === a.id))
-            ]
-          }
-        : {}),
-      ...(policy.ok && policy.data ? { policy: policy.data } : {})
+      chat,
+      provider: chat.provider ?? s.provider,
+      // 열려 있던 대화의 기록은 새로 고침으로 사라졌다
+      messages:
+        chat.provider && s.messages.length === 0 ? [note('note', t('agent.restored'))] : s.messages
+    }))
+  })
+  restore<ApprovalRequest[]>('agent:approval-pending', (pending) => {
+    if (!Array.isArray(pending)) return
+    set((s) => ({
+      approvals: [
+        ...pending.filter((p) => !closed.has(p.id)),
+        ...s.approvals.filter((a) => !pending.some((p) => p.id === a.id))
+      ]
     }))
     // 새로 고친 뒤에도 답을 기다리는 카드가 있으면 가려진 탭 뒤에 숨지 않게 연다
     if (get().approvals.length > 0) revealAgent()
-    await get().refreshStatus()
-  })()
+  })
+  restore<Policy>('agent:policy', (policy) => {
+    if (policyEpoch === epoch) set({ policy })
+  })
+  void refreshGrants()
+  void get().refreshStatus()
 
   return () => offs.forEach((off) => off())
 }

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useTabsStore, type Tab } from '@renderer/stores/useTabsStore'
 import type { AgentUiContext, UiTab } from '@shared/types/agent'
+import type { IpcResult } from '@shared/types/ipc'
 
 /** 탭이나 선택이 바뀐 뒤 이 시간 동안 조용하면 한 번만 main에 알린다. */
 export const UI_CONTEXT_DEBOUNCE_MS = 250
@@ -36,9 +37,14 @@ export function useAgentUiContext(): void {
       const { tabs, activeId } = useTabsStore.getState()
       const context = uiContextOf(tabs, activeId)
       const body = JSON.stringify(context)
-      if (!context || body === sent) return
-      sent = body
-      void window.api.invoke('agent:ui-context', context).catch(() => undefined)
+      if (body === sent) return
+      // 보낸 것으로 치는 것은 main이 받은 뒤다. 활성 탭이 없으면 null을 보내 main이 마지막 탭을 잊게 한다.
+      void window.api
+        .invoke<IpcResult<void>>('agent:ui-context', context)
+        .then((r) => {
+          if (r.success) sent = body
+        })
+        .catch(() => undefined)
     }
     const schedule = (): void => {
       clearTimeout(timer)

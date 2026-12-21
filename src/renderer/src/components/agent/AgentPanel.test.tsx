@@ -192,6 +192,10 @@ describe('approval mode', () => {
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog.textContent).toContain('cannot be recovered because there is no trash')
     expect(dialog.textContent).toContain('turns off when you restart the app')
+    // 첫 포커스는 취소에 있다: Enter를 두 번 눌러 자동이 켜지지 않는다
+    expect(document.activeElement).toBe(
+      within(dialog).getByRole('button', { name: en['common.cancel'] })
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: en['common.cancel'] }))
     expect(api.calls('agent:set-preset')).toEqual([])
 
@@ -242,6 +246,52 @@ describe('session allowances', () => {
     fireEvent.click(chips.getByRole('button', { name: /Stop allowing: Uploading/ }))
     await waitFor(() => expect(api.calls('agent:revoke-grant')).toEqual([['g1']]))
     await waitFor(() => expect(screen.queryByRole('list', { name: en['agent.grants'] })).toBeNull())
+  })
+})
+
+describe('streaming and focus', () => {
+  it('marks the message log busy while a reply streams, so a reader waits for it to end', () => {
+    // covers: Test-1632
+    open({
+      chat: { provider: 'claude', state: 'running', running: true },
+      messages: [{ id: 1, kind: 'agent', text: 'Look' }]
+    })
+    draw()
+    expect(screen.getByRole('log').getAttribute('aria-busy')).toBe('true')
+    act(() =>
+      useAgentStore.setState({ chat: { provider: 'claude', state: 'ready', running: false } })
+    )
+    expect(screen.getByRole('log').getAttribute('aria-busy')).toBe('false')
+  })
+
+  it('returns the focus to the input when the last card closes, unless it is somewhere else', () => {
+    // covers: Test-1632
+    open({ approvals: [request({ id: 'a' }), request({ id: 'b' })] })
+    draw()
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    const close = (id: string): void =>
+      void act(() =>
+        useAgentStore.setState((s) => ({ approvals: s.approvals.filter((r) => r.id !== id) }))
+      )
+    close('a')
+    expect(document.activeElement).not.toBe(box)
+    close('b')
+    expect(document.activeElement).toBe(box)
+
+    // 다른 곳(다른 입력칸, 확인 대화상자)에 포커스가 있으면 가져오지 않는다
+    act(() => useAgentStore.setState({ approvals: [request({ id: 'c' })] }))
+    const other = document.body.appendChild(document.createElement('button'))
+    other.focus()
+    close('c')
+    expect(document.activeElement).toBe(other)
+    other.remove()
+  })
+
+  it('does not move the focus to the input when no card was ever open', () => {
+    // covers: Test-1632
+    open()
+    draw()
+    expect(document.activeElement).toBe(document.body)
   })
 })
 

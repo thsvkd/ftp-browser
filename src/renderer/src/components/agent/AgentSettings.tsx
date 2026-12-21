@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FolderPlus, Lock, X } from 'lucide-react'
 import { useT, type MessageKey } from '@renderer/i18n'
 import { btn } from '@renderer/components/server/styles'
@@ -31,12 +31,16 @@ export function AgentSettings(): React.JSX.Element {
 
   const choose = (risk: Risk, choice: Choice): void =>
     void changeOverride(risk, choice === 'follow' ? null : choice === 'auto')
-  const save = async (paths: string[]): Promise<void> => {
-    setRejected((await saveFolders(paths))?.rejected ?? [])
-  }
+  // 저장은 한 줄로 직렬화하고 그때의 최신 목록에서 계산한다: 화면의 목록으로 계산하면 연달아 제거할 때 먼저 뺀 폴더가 되살아난다
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const save = (edit: (current: string[]) => string[]): Promise<void> =>
+    (queue.current = queue.current.then(async () => {
+      const current = useAgentStore.getState().folders?.folders ?? []
+      setRejected((await saveFolders(edit(current)))?.rejected ?? [])
+    }))
   const add = async (): Promise<void> => {
     const r = await window.api.invoke<IpcResult<string | null>>('local:selectDirectory')
-    if (r.success && r.data) await save([...(folders?.folders ?? []), r.data])
+    if (r.success && r.data) await save((current) => [...current, r.data as string])
   }
 
   return (
@@ -104,7 +108,7 @@ export function AgentSettings(): React.JSX.Element {
             <button
               type="button"
               aria-label={t('agent.folders.remove', { path: p })}
-              onClick={() => void save(folders.folders.filter((f) => f !== p))}
+              onClick={() => void save((current) => current.filter((f) => f !== p))}
               className={btn('ghost', 'iconSm')}
             >
               <X className="h-3.5 w-3.5" aria-hidden />
