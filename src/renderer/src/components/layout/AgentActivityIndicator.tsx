@@ -9,8 +9,8 @@ import type { AgentActivityEvent } from '@shared/types/mcp'
 export const AGENT_ACTIVITY_LINGER_MS = 30_000
 
 /**
- * 에이전트가 MCP로 앱을 쓰는 동안 창 가장자리 글로우와 툴바 아래 pill을 띄운다. 활성 중에는 [중지]가 늘 닿도록
- * 대화상자 위에 두고, 남아 있는 30초 동안과 중지 뒤 기다리는 동안은 [중지]를 끈 채 그 아래에 둔다(A11·A13·A14). pill의
+ * 에이전트가 MCP로 앱을 쓰는 동안 창 가장자리 글로우와 툴바 아래 pill을 띄운다. pill은 대화상자 아래에 둔다(A11: 설정
+ * 대화상자의 머리글을 가렸다). 남아 있는 30초 동안과 중지 뒤 기다리는 동안은 [중지]를 끈 채 클릭도 통과시킨다(A13·A14). pill의
  * [중지]는 에이전트의 호출과 남은 작업만 멈추고 MCP는 그대로 둔다(A5). 대상은 원격 이름일 수 있어 텍스트로만 그린다.
  */
 export function AgentActivityIndicator(): React.JSX.Element {
@@ -91,7 +91,7 @@ export function AgentActivityIndicator(): React.JSX.Element {
       />
       <div
         data-agent-pill
-        className={`pop absolute left-1/2 top-[60px] flex ${passive ? 'pointer-events-none z-40' : 'z-[71]'} max-w-[min(560px,calc(100%-32px))] -translate-x-1/2 items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--agent)_45%,var(--bd))] bg-[var(--sf)] py-1 pl-3 pr-1 text-sm text-[var(--tx)] shadow-[var(--shadow)]`}
+        className={`pop absolute left-1/2 top-[60px] flex z-40 ${passive ? 'pointer-events-none' : ''} max-w-[min(560px,calc(100%-32px))] -translate-x-1/2 items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--agent)_45%,var(--bd))] bg-[var(--sf)] py-1 pl-3 pr-1 text-sm text-[var(--tx)] shadow-[var(--shadow)]`}
       >
         <Sparkles aria-hidden className="h-4 w-4 shrink-0 text-[var(--agent)]" />
         {/* 호출마다 바뀌는 동작·대상은 읽지 않고, 일하는 중·중지됨만 알린다(위의 status) */}

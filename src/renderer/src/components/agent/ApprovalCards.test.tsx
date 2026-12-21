@@ -494,6 +494,24 @@ describe('clicks that carry over to the next card', () => {
   })
 })
 
+describe('a card too tall for the panel', () => {
+  it('keeps the answer buttons pinned to the bottom of the scrolling list, so a long card never hides them', () => {
+    // covers: Test-1640
+    const paths = Array.from(
+      { length: 60 },
+      (_, i) => `/data/a-very-long-folder-name/file-${i}.txt`
+    )
+    show(request({ id: 'long', tool: 'delete', risk: 'delete', paths, irreversible: true }))
+    const [card] = cards()
+    const row = button(card, en['agent.approval.deny']).parentElement!
+    expect(row.className).toContain('sticky')
+    expect(row.className).toContain('bottom-0')
+    // 카드 바탕을 이어받아 아래로 지나가는 경로가 비치지 않는다
+    expect(row.className).toContain('bg-inherit')
+    expect(row.contains(button(card, en['agent.approval.allowBatch']))).toBe(true)
+  })
+})
+
 describe('what the card cannot show', () => {
   it('lists every path when main sent them all, in the full view and in the copy', async () => {
     // covers: Test-1623

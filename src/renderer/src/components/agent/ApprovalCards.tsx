@@ -247,7 +247,8 @@ function Card({
           </span>
         </p>
       )}
-      <div className="mt-3 flex flex-wrap justify-end gap-1.5">
+      {/* 긴 카드에서도 단추가 가려지지 않게 목록의 아래쪽에 붙인다. 바탕은 카드의 것을 이어받는다 */}
+      <div className="sticky bottom-0 -mx-3 -mb-3 mt-3 flex flex-wrap justify-end gap-1.5 rounded-b-lg bg-inherit px-3 pb-3 pt-2">
         <button
           ref={deny}
           data-approval-deny
