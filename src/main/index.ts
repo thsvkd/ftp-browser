@@ -21,7 +21,7 @@ import {
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
 import { createAgentService } from './agent/agentService'
-import { registerAgentChatHandlers } from './ipc/agentChatHandlers'
+import { endChatWhenWindowCloses, registerAgentChatHandlers } from './ipc/agentChatHandlers'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
 import { createApprovalGate, dbSettings } from './mcp/approvalGate'
 import { createUiContextStore } from './mcp/uiContext'
@@ -244,8 +244,9 @@ app.whenReady().then(() => {
     protectedPaths: [app.getPath('userData')],
     broadcast
   })
-  // 창을 닫으면 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가 `agent:state`와 `agent:approval-pending`으로 다시 그린다.
-  win.on('closed', () => agentChat.end())
+  // 창을 닫으면(처음 창과 macOS에서 다시 만든 창 모두) 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가
+  // `agent:state`와 `agent:approval-pending`으로 다시 그린다.
+  endChatWhenWindowCloses(app, BrowserWindow.getAllWindows(), agentChat.end)
   app.on('will-quit', () => {
     agentChat.dispose()
     agentService.dispose()

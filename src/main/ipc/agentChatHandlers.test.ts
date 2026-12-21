@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
 import path from 'path'
@@ -20,6 +21,7 @@ import { createUiContextStore } from '../mcp/uiContext'
 import {
   ALLOWED_FOLDERS_KEY,
   createEventFilter,
+  endChatWhenWindowCloses,
   registerAgentChatHandlers,
   type AgentChat
 } from './agentChatHandlers'
@@ -537,6 +539,39 @@ describe('registerAgentChatHandlers', () => {
   })
 
   describe('window closing', () => {
+    // covers: Test-1605
+    it('ends the chat when any window closes: the first one and one made later (macOS activate)', async () => {
+      const app = new EventEmitter()
+      const first = new EventEmitter()
+      endChatWhenWindowCloses(app as never, [first as never], chat.end)
+      const openCard = async (path: string): Promise<{ run: Promise<unknown> }> => {
+        await data('agent:start', 'claude')
+        const run = gate.authorize({
+          tool: 'delete',
+          input: { paths: [path] },
+          deps: undefined as never,
+          classify: async () => 'delete'
+        })
+        run.catch(() => undefined)
+        await settle()
+        return { run }
+      }
+
+      const { run: one } = await openCard('/a')
+      first.emit('closed')
+      await expect(one).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+      expect(service.end).toHaveBeenCalledWith('claude')
+
+      service.end.mockClear()
+      const later = new EventEmitter()
+      app.emit('browser-window-created', {}, later)
+      const { run: two } = await openCard('/b')
+      later.emit('closed')
+      await expect(two).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+      expect(service.end).toHaveBeenCalledWith('claude')
+      expect(await data('agent:approval-pending')).toEqual([])
+    })
+
     // covers: Test-1582
     it('ends the conversation and the waiting cards, and keeps serving a window made later', async () => {
       await data('agent:start', 'claude')

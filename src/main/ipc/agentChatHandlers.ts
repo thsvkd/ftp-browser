@@ -102,6 +102,26 @@ export interface AgentChat {
   dispose(): void
 }
 
+interface ClosableWindow {
+  on(event: 'closed', listener: () => void): unknown
+}
+
+/**
+ * 어느 창이든 닫히면 대화·로그인·기다리는 카드를 끝낸다(`end`). 이 앱은 창이 하나뿐이다(`window-open`은 막혀 있고
+ * macOS의 `activate`는 창이 하나도 없을 때만 새로 만든다). 모든 창이 에이전트 패널과 탭 위치를 가지므로, 마지막
+ * 창이나 패널을 가진 창을 따로 가리지 않고 닫히는 창마다 정리한다. 처음 창과 나중에 만든 창 모두에 붙는다.
+ */
+export function endChatWhenWindowCloses(
+  app: {
+    on(event: 'browser-window-created', listener: (e: unknown, w: ClosableWindow) => void): unknown
+  },
+  existing: ClosableWindow[],
+  end: () => void
+): void {
+  for (const w of existing) w.on('closed', end)
+  app.on('browser-window-created', (_e, w) => w.on('closed', end))
+}
+
 const fail = (err: unknown): IpcResult<never> =>
   err instanceof AgentError ? { success: false, error: err.message } : ipcError(err)
 
