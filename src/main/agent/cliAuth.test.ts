@@ -8,12 +8,17 @@ vi.mock('child_process', async (orig) => {
   return { ...m, spawn: vi.fn(m.spawn) }
 })
 
-type Call = { file: string; args: string[]; env?: Record<string, string> }
+type Call = {
+  file: string
+  args: string[]
+  env?: Record<string, string>
+  onLine?: (line: string) => void
+}
 
 function harness(replies: RunResult[]): { auth: ReturnType<typeof createCliAuth>; calls: Call[] } {
   const calls: Call[] = []
   const auth = createCliAuth(async (file, args, opts) => {
-    calls.push({ file, args, env: opts?.env })
+    calls.push({ file, args, env: opts?.env, onLine: opts?.onLine })
     return replies.shift() ?? { code: 1, stdout: '' }
   })
   return { auth, calls }
@@ -142,5 +147,40 @@ describe('spawnRun', () => {
     expect(env.PATH).toBe(process.env.PATH)
     expect(env.HOME).toBe(process.env.HOME)
     expect(env.CODEX_HOME).toBe('/app/codex')
+  })
+})
+
+describe('login output lines', () => {
+  // covers: Test-1553
+  it('splits the CLI output into plain lines and skips empty ones', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn()
+    })
+    vi.mocked(spawn).mockImplementationOnce(() => child as unknown as ChildProcess)
+    const lines: string[] = []
+    const done = spawnRun('/bin/codex', ['login', '--device-auth'], {
+      onLine: (l) => lines.push(l)
+    })
+    child.stdout.emit('data', Buffer.from('Open https://auth.example/device\n\n'))
+    child.stderr.emit('data', Buffer.from('\u001b[94mCode: AB-12\u001b[0m\r\n'))
+    child.emit('close', 0)
+    await done
+    expect(lines).toEqual(['Open https://auth.example/device', 'Code: AB-12'])
+  })
+
+  // covers: Test-1553
+  it('hands the line callback to the login run of both CLIs', async () => {
+    const { auth, calls } = harness([])
+    const onLine = (): void => undefined
+    await auth.claudeLogin('/bin/claude', onLine)
+    await auth.codexLogin('/bin/codex', '/h', { deviceAuth: true, onLine })
+    expect([calls[0].args, calls[2].args]).toEqual([
+      ['auth', 'login'],
+      ['login', '--device-auth']
+    ])
+    expect(calls[0].onLine).toBe(onLine)
+    expect(calls[2].onLine).toBe(onLine)
   })
 })

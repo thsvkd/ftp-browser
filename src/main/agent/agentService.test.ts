@@ -58,14 +58,12 @@ describe('agentService', () => {
   it('logs in through the CLI of the provider, Codex in the app-private home', async () => {
     const { service, userDataDir, auth } = make()
     expect(await service.login('claude')).toBe('logged-in')
-    expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude')
+    expect(auth.claudeLogin).toHaveBeenCalledWith('/bin/claude', expect.any(Function))
     await service.login('codex', { deviceAuth: true })
     expect(auth.codexLogin).toHaveBeenCalledWith(
       '/bin/codex',
       join(userDataDir, 'agent', 'codex'),
-      {
-        deviceAuth: true
-      }
+      { deviceAuth: true, onLine: expect.any(Function) }
     )
   })
 
@@ -148,5 +146,47 @@ describe('agentService Codex home', () => {
     rmSync(join(userData, 'agent'), { recursive: true })
     await service.login('codex')
     expect(seen).toEqual([true])
+  })
+})
+
+describe('agentService login output', () => {
+  // covers: Test-1553
+  it('sends the lines the login CLI prints (the URL or device code) as events', async () => {
+    const events: unknown[] = []
+    const auth = {
+      claudeStatus: vi.fn(async (): Promise<LoginState> => 'logged-in'),
+      claudeLogin: vi.fn(
+        async (_cli: string, onLine?: (l: string) => void): Promise<LoginState> => {
+          onLine?.('Visit https://claude.example/login')
+          return 'logged-in'
+        }
+      ),
+      codexStatus: vi.fn(async (): Promise<LoginState> => 'logged-in'),
+      codexLogin: vi.fn(
+        async (
+          _cli: string,
+          _home: string,
+          opts?: { onLine?: (l: string) => void }
+        ): Promise<LoginState> => {
+          opts?.onLine?.('Enter code AB-12')
+          return 'logged-in'
+        }
+      )
+    }
+    const service = createAgentService({
+      userDataDir: tmp(),
+      acquireMcp: async () => ({ url: '', token: '' }),
+      activity: { stop: () => undefined },
+      gate: { cancelAll: () => undefined },
+      locate: (name) => `/bin/${name}`,
+      auth,
+      onEvent: (provider, e) => events.push([provider, e])
+    })
+    await service.login('claude')
+    await service.login('codex', { deviceAuth: true })
+    expect(events).toEqual([
+      ['claude', { type: 'login-output', line: 'Visit https://claude.example/login' }],
+      ['codex', { type: 'login-output', line: 'Enter code AB-12' }]
+    ])
   })
 })

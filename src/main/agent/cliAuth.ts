@@ -9,7 +9,7 @@ export interface RunResult {
 export type Run = (
   file: string,
   args: string[],
-  opts?: { env?: Record<string, string>; timeoutMs?: number }
+  opts?: { env?: Record<string, string>; timeoutMs?: number; onLine?: (line: string) => void }
 ) => Promise<RunResult>
 export type LoginState = 'logged-in' | 'logged-out' | 'unknown'
 
@@ -22,6 +22,14 @@ export const spawnRun: Run = (file, args, opts) =>
   new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
+    // shortcut: 한 덩어리 안의 줄만 나눈다(줄이 두 덩어리에 걸치면 잘려 나간다). 로그인 안내는 짧아 한 번에 온다.
+    const emit = (d: Buffer): void => {
+      for (const line of d.toString('utf-8').split(/\r?\n/)) {
+        // eslint-disable-next-line no-control-regex
+        const plain = line.replace(/\u001b\[[0-9;]*m/g, '').trim()
+        if (plain) opts?.onLine?.(plain)
+      }
+    }
     const child = spawn(file, args, {
       env: agentEnv(process.env, opts?.env),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -29,9 +37,11 @@ export const spawnRun: Run = (file, args, opts) =>
     })
     const timer = setTimeout(() => child.kill(), opts?.timeoutMs ?? STATUS_TIMEOUT_MS)
     child.stdout.on('data', (d: Buffer) => {
+      emit(d)
       if (stdout.length < 65_536) stdout += d.toString('utf-8')
     })
     child.stderr.on('data', (d: Buffer) => {
+      emit(d)
       if (stderr.length < 65_536) stderr += d.toString('utf-8')
     })
     const done = (code: number | null): void => {
@@ -48,9 +58,13 @@ export const spawnRun: Run = (file, args, opts) =>
  */
 export function createCliAuth(run: Run = spawnRun): {
   claudeStatus(claude: string): Promise<LoginState>
-  claudeLogin(claude: string): Promise<LoginState>
+  claudeLogin(claude: string, onLine?: (line: string) => void): Promise<LoginState>
   codexStatus(codex: string, codexHome: string): Promise<LoginState>
-  codexLogin(codex: string, codexHome: string, opts?: { deviceAuth?: boolean }): Promise<LoginState>
+  codexLogin(
+    codex: string,
+    codexHome: string,
+    opts?: { deviceAuth?: boolean; onLine?: (line: string) => void }
+  ): Promise<LoginState>
 } {
   const claudeStatus = async (claude: string): Promise<LoginState> => {
     const { stdout } = await run(claude, ['auth', 'status'])
@@ -74,14 +88,18 @@ export function createCliAuth(run: Run = spawnRun): {
   }
   return {
     claudeStatus,
-    async claudeLogin(claude) {
-      await run(claude, ['auth', 'login'], { timeoutMs: LOGIN_TIMEOUT_MS })
+    async claudeLogin(claude, onLine) {
+      await run(claude, ['auth', 'login'], { timeoutMs: LOGIN_TIMEOUT_MS, onLine })
       return claudeStatus(claude)
     },
     codexStatus,
     async codexLogin(codex, codexHome, opts) {
       const args = opts?.deviceAuth ? ['login', '--device-auth'] : ['login']
-      await run(codex, args, { env: { CODEX_HOME: codexHome }, timeoutMs: LOGIN_TIMEOUT_MS })
+      await run(codex, args, {
+        env: { CODEX_HOME: codexHome },
+        timeoutMs: LOGIN_TIMEOUT_MS,
+        onLine: opts?.onLine
+      })
       return codexStatus(codex, codexHome)
     }
   }

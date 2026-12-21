@@ -59,9 +59,10 @@ export function createAgentService(deps: AgentServiceDeps): {
     async login(provider, opts) {
       const cli = locate(provider)
       if (!cli) return 'unknown'
+      const onLine = (line: string): void => deps.onEvent(provider, { type: 'login-output', line })
       return provider === 'claude'
-        ? auth.claudeLogin(cli)
-        : auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), opts)
+        ? auth.claudeLogin(cli, onLine)
+        : auth.codexLogin(cli, ensureCodexHome(deps.userDataDir), { ...opts, onLine })
     },
     stopApp,
     dispose() {

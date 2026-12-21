@@ -23,6 +23,8 @@ export type RunnerEvent =
   | { type: 'text'; text: string }
   | { type: 'tool'; id: string; title?: string; status?: string }
   | { type: 'rejected'; title: string }
+  /** 로그인 CLI가 출력한 한 줄(브라우저 주소나 기기 코드). 서비스가 내보낸다. */
+  | { type: 'login-output'; line: string }
 
 export type StartResult =
   | { ok: true }
