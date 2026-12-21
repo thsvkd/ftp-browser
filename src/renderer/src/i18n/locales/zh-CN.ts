@@ -359,6 +359,7 @@ export const zhCN = {
   'agent.approval.kindFolder_other': '文件夹 · {{items}} 项 · {{size}}',
   'agent.approval.deleteTotal_other': '共 {{items}} 项，{{size}}',
   'agent.approval.deny': '拒绝',
+  'agent.approval.focusHint': '在消息输入框中按 Esc 键即可跳到“拒绝”按钮。',
   'agent.approval.allow': '允许',
   'agent.approval.allowSession': '本次会话内允许',
   'agent.approval.allowBatch': '仅允许这一批',

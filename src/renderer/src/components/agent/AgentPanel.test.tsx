@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { en } from '@renderer/i18n/locales/en'
 import { ko } from '@renderer/i18n/locales/ko'
 import { ConfirmDialog } from '@renderer/components/common/ConfirmDialog'
@@ -143,6 +144,55 @@ describe('composer', () => {
     fireEvent.keyDown(box, { key: 'Enter' })
     await waitFor(() => expect(api.calls('agent:send')).toEqual([['hello']]))
     expect((box as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('leaves the focus in the box when a card arrives, keeps Enter sending, and reaches Deny with Esc', async () => {
+    // covers: Test-1639
+    api = stubAgentApi({
+      'agent:send': { ok: true, stopReason: 'end_turn' },
+      'agent:approval-respond': true
+    })
+    open()
+    draw()
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    box.focus()
+    act(() =>
+      useAgentStore.setState({ approvals: [request({ id: 'r1', tool: 'delete', risk: 'delete' })] })
+    )
+    // 쓰는 중인 입력칸의 포커스를 카드가 빼앗지 않는다. 카드가 있어도 Enter는 그대로 메시지를 보낸다
+    expect(document.activeElement).toBe(box)
+    expect(box.getAttribute('aria-describedby')).toBe('agent-approval-hint')
+    expect(document.getElementById('agent-approval-hint')?.textContent).toBe(
+      en['agent.approval.focusHint']
+    )
+    fireEvent.change(box, { target: { value: 'wait, one more thing' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(api.calls('agent:send')).toEqual([['wait, one more thing']]))
+    expect(api.calls('agent:approval-respond')).toEqual([])
+
+    // Esc는 포커스만 "거부"로 옮긴다. 이어지는 Enter는 거부를 누르고 허용이 눌리는 일은 없다
+    const user = userEvent.setup()
+    box.focus()
+    await user.keyboard('{Escape}')
+    const deny = screen.getByRole('button', { name: en['agent.approval.deny'] })
+    expect(document.activeElement).toBe(deny)
+    expect(api.calls('agent:approval-respond')).toEqual([])
+    await user.keyboard('{Enter}')
+    expect(api.calls('agent:approval-respond')).toEqual([['r1', 'deny']])
+  })
+
+  it('does nothing on Esc when no card is waiting or while composing', () => {
+    // covers: Test-1639
+    open()
+    draw()
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    box.focus()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(document.activeElement).toBe(box)
+    expect(box.hasAttribute('aria-describedby')).toBe(false)
+    act(() => useAgentStore.setState({ approvals: [request({ id: 'r1' })] }))
+    fireEvent.keyDown(box, { key: 'Escape', isComposing: true })
+    expect(document.activeElement).toBe(box)
   })
 
   it('swaps Send for Stop while a reply runs, and Stop calls agent:cancel', () => {

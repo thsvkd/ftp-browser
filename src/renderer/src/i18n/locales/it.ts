@@ -393,6 +393,7 @@ export const it = {
   'agent.approval.deleteTotal_one': '{{items}} elemento in totale, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} elementi in totale, {{size}}',
   'agent.approval.deny': 'Nega',
+  'agent.approval.focusHint': 'Premi Esc nella casella del messaggio per passare a «Nega».',
   'agent.approval.allow': 'Consenti',
   'agent.approval.allowSession': 'Consenti per questa sessione',
   'agent.approval.allowBatch': 'Consenti solo questo gruppo',

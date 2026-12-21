@@ -359,6 +359,7 @@ export const zhTW = {
   'agent.approval.kindFolder_other': '資料夾 · {{items}} 個項目 · {{size}}',
   'agent.approval.deleteTotal_other': '共 {{items}} 個項目，{{size}}',
   'agent.approval.deny': '拒絕',
+  'agent.approval.focusHint': '在訊息輸入框中按 Esc 鍵即可跳到「拒絕」按鈕。',
   'agent.approval.allow': '允許',
   'agent.approval.allowSession': '本次工作階段內允許',
   'agent.approval.allowBatch': '僅允許這一批',

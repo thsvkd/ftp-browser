@@ -370,6 +370,7 @@ export const ko = {
   'agent.approval.kindFolder_other': '폴더 · 항목 {{items}}개 · {{size}}',
   'agent.approval.deleteTotal_other': '삭제 대상은 모두 {{items}}개이고 크기는 {{size}}입니다',
   'agent.approval.deny': '거부',
+  'agent.approval.focusHint': '메시지 입력칸에서 Esc를 누르면 거부 단추로 이동합니다.',
   'agent.approval.allow': '허용',
   'agent.approval.allowSession': '이 세션 동안 허용',
   'agent.approval.allowBatch': '이 묶음만 허용',

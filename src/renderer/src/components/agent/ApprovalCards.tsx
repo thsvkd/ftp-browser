@@ -250,6 +250,7 @@ function Card({
       <div className="mt-3 flex flex-wrap justify-end gap-1.5">
         <button
           ref={deny}
+          data-approval-deny
           type="button"
           disabled={sent}
           onClick={() => void answer('deny')}
@@ -322,6 +323,9 @@ export function ApprovalCards(): React.JSX.Element | null {
           {approvals.length}
         </span>
         {t('agent.approval.waiting', { count: approvals.length })}
+      </p>
+      <p id="agent-approval-hint" className="text-[11.5px] text-[var(--mu)]">
+        {t('agent.approval.focusHint')}
       </p>
       {approvals.map((req, i) => (
         <Card key={req.id} req={req} first={i === 0} armed={req.id === armedId} />

@@ -393,6 +393,7 @@ export const fr = {
   'agent.approval.deleteTotal_one': '{{items}} élément au total, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} éléments au total, {{size}}',
   'agent.approval.deny': 'Refuser',
+  'agent.approval.focusHint': 'Appuyez sur Échap dans la zone de message pour aller à « Refuser ».',
   'agent.approval.allow': 'Autoriser',
   'agent.approval.allowSession': 'Autoriser pour cette session',
   'agent.approval.allowBatch': 'Autoriser ce lot uniquement',

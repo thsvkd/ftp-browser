@@ -387,6 +387,7 @@ export const en = {
   'agent.approval.deleteTotal_one': '{{items}} item in total, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} items in total, {{size}}',
   'agent.approval.deny': 'Deny',
+  'agent.approval.focusHint': 'Press Esc in the message box to move to Deny.',
   'agent.approval.allow': 'Allow',
   'agent.approval.allowSession': 'Allow for this session',
   'agent.approval.allowBatch': 'Allow this batch only',

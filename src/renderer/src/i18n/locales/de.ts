@@ -396,6 +396,7 @@ export const de = {
   'agent.approval.deleteTotal_one': '{{items}} Element insgesamt, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} Elemente insgesamt, {{size}}',
   'agent.approval.deny': 'Ablehnen',
+  'agent.approval.focusHint': 'Drücken Sie im Nachrichtenfeld Esc, um zu „Ablehnen“ zu wechseln.',
   'agent.approval.allow': 'Erlauben',
   'agent.approval.allowSession': 'Für diese Sitzung erlauben',
   'agent.approval.allowBatch': 'Nur diesen Stapel erlauben',

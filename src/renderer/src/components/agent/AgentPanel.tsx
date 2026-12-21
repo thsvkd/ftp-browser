@@ -141,12 +141,18 @@ function Composer(): React.JSX.Element {
           rows={2}
           maxLength={100_000}
           aria-label={t('agent.input')}
+          aria-describedby={waiting ? 'agent-approval-hint' : undefined}
           placeholder={t('agent.placeholder')}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
               submit()
+            } else if (e.key === 'Escape' && waiting) {
+              // 쓰는 중인 입력칸의 포커스를 카드가 빼앗지 않는 대신, Esc로 "거부"에 갈 수 있게 한다(포커스만 옮긴다)
+              e.preventDefault()
+              document.querySelector<HTMLElement>('[data-approval-deny]:not(:disabled)')?.focus()
             }
           }}
           className="max-h-32 min-h-[44px] min-w-0 flex-1 resize-none rounded-md border border-[var(--bd2)] bg-[var(--sf)] px-2.5 py-1.5 text-[13px] placeholder:text-[var(--mu)] focus:border-[var(--ac)] focus:outline-none focus:ring-2 focus:ring-[var(--acw)]"

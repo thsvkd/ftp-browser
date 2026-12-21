@@ -375,6 +375,7 @@ export const ja = {
   'agent.approval.kindFolder_other': 'フォルダ · {{items}} 件 · {{size}}',
   'agent.approval.deleteTotal_other': '合計 {{items}} 件、{{size}}',
   'agent.approval.deny': '拒否',
+  'agent.approval.focusHint': 'メッセージ欄で Esc キーを押すと「拒否」に移動します。',
   'agent.approval.allow': '許可',
   'agent.approval.allowSession': 'このセッションでは許可',
   'agent.approval.allowBatch': 'この一括分のみ許可',

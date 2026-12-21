@@ -421,6 +421,7 @@ export const ru = {
   'agent.approval.deleteTotal_many': 'Всего {{items}} элементов, {{size}}',
   'agent.approval.deleteTotal_other': 'Всего {{items}} элемента, {{size}}',
   'agent.approval.deny': 'Отклонить',
+  'agent.approval.focusHint': 'Нажмите Esc в поле сообщения, чтобы перейти к кнопке «Отклонить».',
   'agent.approval.allow': 'Разрешить',
   'agent.approval.allowSession': 'Разрешить на этот сеанс',
   'agent.approval.allowBatch': 'Разрешить только этот набор',

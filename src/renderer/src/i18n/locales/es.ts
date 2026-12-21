@@ -392,6 +392,7 @@ export const es = {
   'agent.approval.deleteTotal_one': '{{items}} elemento en total, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} elementos en total, {{size}}',
   'agent.approval.deny': 'Denegar',
+  'agent.approval.focusHint': 'Pulsa Esc en el cuadro de mensaje para ir a «Denegar».',
   'agent.approval.allow': 'Permitir',
   'agent.approval.allowSession': 'Permitir durante esta sesión',
   'agent.approval.allowBatch': 'Permitir solo este lote',

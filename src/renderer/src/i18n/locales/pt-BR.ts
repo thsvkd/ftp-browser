@@ -388,6 +388,7 @@ export const ptBR = {
   'agent.approval.deleteTotal_one': '{{items}} item no total, {{size}}',
   'agent.approval.deleteTotal_other': '{{items}} itens no total, {{size}}',
   'agent.approval.deny': 'Negar',
+  'agent.approval.focusHint': 'Pressione Esc na caixa de mensagem para ir para «Negar».',
   'agent.approval.allow': 'Permitir',
   'agent.approval.allowSession': 'Permitir nesta sessão',
   'agent.approval.allowBatch': 'Permitir só este lote',
