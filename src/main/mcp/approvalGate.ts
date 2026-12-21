@@ -102,21 +102,24 @@ interface Grant {
   server: string
   /** 서버 간 복사만: 보내는 쪽 */
   source?: string
+  /** 서버 간 복사만: 보내는 쪽 폴더 */
+  srcDir?: string
   dir: string
   tool: string
   risk: Risk
 }
 
+// 쓰는 폴더를 앞에 둔다: 경로가 많아 카드가 잘려도 어디에 쓰는지는 보인다
 const PATH_KEYS = [
+  'remoteDir',
+  'destDir',
+  'localDir',
   'path',
   'from',
   'to',
   'paths',
   'remotePaths',
-  'remoteDir',
-  'destDir',
-  'localPaths',
-  'localDir'
+  'localPaths'
 ]
 
 const strings = (value: unknown): string[] =>
@@ -134,6 +137,12 @@ function affectedDirs(tool: string, input: Record<string, unknown>, mod: typeof 
   if (tool === 'copy_between_servers') return strings(input.destDir)
   return PATH_KEYS.flatMap((key) => strings(input[key])).map((p) => mod.dirname(mod.normalize(p)))
 }
+
+/** 서버 간 복사가 읽는 폴더들 */
+const sourceDirs = (tool: string, input: Record<string, unknown>, mod: typeof path): string[] =>
+  tool === 'copy_between_servers'
+    ? strings(input.remotePaths).map((p) => mod.dirname(mod.normalize(p)))
+    : []
 
 const under = (mod: typeof path, prefix: string, p: string): boolean => {
   const rel = mod.relative(prefix, p)
@@ -157,11 +166,21 @@ function sessionDir(
   return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
 }
 
+/** 서버 간 복사의 세션 허용이 가리킬 보내는 폴더: 폴더 하나, 루트가 아닐 때만 있다 */
+function sessionSrcDir(
+  tool: string,
+  input: Record<string, unknown>,
+  mod: typeof path
+): string | undefined {
+  const dirs = [...new Set(sourceDirs(tool, input, mod))]
+  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
+}
+
 /** 눈속임이 되는 문자: 제어·서식(방향 바꿈, 폭 없는 문자, 태그), 줄·문단 구분, 보이지 않는 채움 문자, 변이 선택자, ASCII 공백이 아닌 공백 */
 const UNSAFE =
   // 결합 문자(U+034F, 변이 선택자)를 일부러 문자 집합에 넣는다
   // eslint-disable-next-line no-misleading-character-class
-  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
+  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u17b4\u17b5\p{Default_Ignorable_Code_Point}\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
 
 /** 카드에 보일 경로: 눈속임이 되는 문자를 이스케이프하고 긴 경로는 가운데를 줄인다 */
 function show(p: string): string {
@@ -251,7 +270,9 @@ export function createApprovalGate(
         g.source === sourceOf(call.input) &&
         rank(risk) <= rank(g.risk) &&
         dirs.length > 0 &&
-        dirs.every((dir) => under(mod, g.dir, dir))
+        dirs.every((dir) => under(mod, g.dir, dir)) &&
+        (g.srcDir === undefined ||
+          sourceDirs(call.tool, call.input, mod).every((d) => under(mod, g.srcDir!, d)))
     )
   }
 
@@ -274,7 +295,9 @@ export function createApprovalGate(
     try {
       return call.deps.transfers
         .getAll()
-        .filter((job) => ids.includes(job.id))
+        .filter(
+          (job) => ids.includes(job.id) || (job.batchId !== undefined && ids.includes(job.batchId))
+        )
         .map((job) => ({
           server: job.server,
           path: show(job.sourcePath ? `${job.sourcePath} → ${job.remotePath}` : job.remotePath)
@@ -308,7 +331,11 @@ export function createApprovalGate(
       ...(jobs.length > 0 ? { jobs } : {}),
       irreversible: risk === 'delete',
       canAllowSession:
-        risk !== 'delete' && sessionDir(call.tool, input, pathModule(call.tool)) !== undefined
+        risk !== 'delete' &&
+        overrides[risk] !== false &&
+        sessionDir(call.tool, input, pathModule(call.tool)) !== undefined &&
+        (call.tool !== 'copy_between_servers' ||
+          sessionSrcDir(call.tool, input, pathModule(call.tool)) !== undefined)
     }
   }
 
@@ -409,7 +436,13 @@ export function createApprovalGate(
     }
     const pinned = { ...call, input }
     const server = typeof input.server === 'string' ? input.server : 'local'
-    const dropped = (): number => (drops.get(server) ?? 0) + (drops.get(sourceOf(input) ?? '') ?? 0)
+    // 재시도·취소 호출은 서버를 입력에 담지 않고 작업이 가리킨다
+    const touched = [
+      server,
+      sourceOf(input) ?? '',
+      ...jobsOf(call, strings(input.ids)).map((job) => job.server ?? '')
+    ]
+    const dropped = (): number => touched.reduce((sum, key) => sum + (drops.get(key) ?? 0), 0)
     const startDrops = dropped()
 
     let approved: Risk | undefined
@@ -428,9 +461,18 @@ export function createApprovalGate(
       if (answer !== 'allow' && answer !== 'allow-session')
         throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
       approved = risk
-      const dir = sessionDir(call.tool, input, pathModule(call.tool))
-      if (answer === 'allow-session' && risk !== 'delete' && dir !== undefined) {
-        flags.grants.push({ server, source: sourceOf(input), dir, tool: call.tool, risk })
+      const mod = pathModule(call.tool)
+      const dir = sessionDir(call.tool, input, mod)
+      const srcDir = sessionSrcDir(call.tool, input, mod)
+      const needsSrc = call.tool === 'copy_between_servers'
+      if (
+        answer === 'allow-session' &&
+        risk !== 'delete' &&
+        overrides[risk] !== false &&
+        dir !== undefined &&
+        (!needsSrc || srcDir !== undefined)
+      ) {
+        flags.grants.push({ server, source: sourceOf(input), srcDir, dir, tool: call.tool, risk })
       }
     }
   }

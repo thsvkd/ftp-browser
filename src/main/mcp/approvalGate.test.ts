@@ -335,7 +335,7 @@ describe('approvalGate hardening', () => {
         sourceServer,
         server: 'me@b.lan:21',
         destDir: '/pub',
-        remotePaths: ['/x']
+        remotePaths: ['/src/x']
       })
     const first = gate.authorize(copy('me@a.lan:21'))
     await settle()
@@ -813,6 +813,110 @@ describe('approvalGate hardening', () => {
     const store = memory()
     store.set('agentOverrides', JSON.stringify({ delete: true, overwrite: true, write: true }))
     expect(createApprovalGate(store).policy().overrides).toEqual({ write: true })
+  })
+
+  // covers: Test-1508
+  it('keys a session allowance of copy_between_servers on the source folder too', async () => {
+    const copy = (remotePaths: string[]): GateCall =>
+      callOf('copy_between_servers', 'upload', {
+        sourceServer: 'me@a.lan:21',
+        server: 'me@b.lan:21',
+        destDir: '/pub',
+        remotePaths
+      })
+    const first = gate.authorize(copy(['/public/x']))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    await gate.authorize(copy(['/public/y']))
+    expect(requests(events)).toHaveLength(1)
+    const other = gate.authorize(copy(['/private/y'])) // 같은 서버 쌍, 다른 보내는 폴더
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await other.catch(() => undefined)
+    const spread = gate.authorize(copy(['/public/a', '/private/b'])) // 폴더가 둘이면 세션 허용이 없다
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'deny')
+    await spread.catch(() => undefined)
+  })
+
+  // covers: Test-1509
+  it('resolves the jobs of a batch id on the card of retry_jobs', async () => {
+    const job = { id: 'j1', batchId: 'b1', server: 'me@a.lan:21', remotePath: '/a/x' }
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: ['b1'] }),
+      deps: { transfers: { getAll: () => [job] } } as never
+    })
+    await settle()
+    expect(last().server).toBe('me@a.lan:21')
+    expect(last().jobs?.[0].path).toBe('/a/x')
+    gate.respond(last().id, 'allow')
+    await retry
+  })
+
+  // covers: Test-1510
+  it('shows the destination folder on the card even when many source paths come first', async () => {
+    const remotePaths = Array.from({ length: 80 }, (_, i) => `/src/f${i}`)
+    const pending = gate.authorize(
+      callOf('download', 'write', {
+        server: 'me@a.lan:21',
+        remotePaths,
+        localDir: '/Users/me/Documents/x'
+      })
+    )
+    await settle()
+    expect(last().paths).toContain('/Users/me/Documents/x')
+    expect(last().omitted).toBeGreaterThan(0)
+    gate.respond(last().id, 'deny')
+    await pending.catch(() => undefined)
+  })
+
+  // covers: Test-1511
+  it('does not offer a session allowance while the rating is set to always ask', async () => {
+    gate.setOverride('write', false)
+    const pending = gate.authorize(
+      callOf('chmod', 'write', { server: 'me@a.lan:21', path: '/d/a', mode: '644' })
+    )
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'deny')
+    await pending.catch(() => undefined)
+  })
+
+  // covers: Test-1512
+  it('does not carry an approval of retry_jobs over to a connection made while it was rated again', async () => {
+    let release = (): void => undefined
+    let rated = 0
+    const job = { id: 'j1', server: 'me@a.lan:21', remotePath: '/a/x' }
+    const slow: GateCall = {
+      ...callOf('retry_jobs', 'overwrite', { ids: ['j1'] }),
+      deps: { transfers: { getAll: () => [job] } } as never,
+      classify: () =>
+        ++rated === 1
+          ? Promise.resolve('overwrite')
+          : new Promise<Risk>((resolve) => (release = () => resolve('overwrite')))
+    }
+    const pending = gate.authorize(slow)
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await settle()
+    gate.respond(last().id, 'allow')
+    await settle()
+    gate.dropServer('me@a.lan:21')
+    release()
+    await outcome
+  })
+
+  // covers: Test-1513
+  it('escapes every default-ignorable character in a path', async () => {
+    const pending = gate.authorize(
+      callOf('chmod', 'write', { path: '/a/\u180f\u2065b', mode: '644' })
+    )
+    await settle()
+    expect(last().paths[0]).toBe('/a/\\u{180F}\\u{2065}b')
+    gate.respond(last().id, 'deny')
+    await pending.catch(() => undefined)
   })
 })
 
