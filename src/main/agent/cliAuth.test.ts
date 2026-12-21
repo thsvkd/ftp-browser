@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { createCliAuth, type RunResult } from './cliAuth'
+import { EventEmitter } from 'events'
+import { spawn, type ChildProcess } from 'child_process'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createCliAuth, spawnRun, type RunResult } from './cliAuth'
+
+vi.mock('child_process', async (orig) => {
+  const m = await orig<typeof import('child_process')>()
+  return { ...m, spawn: vi.fn(m.spawn) }
+})
 
 type Call = { file: string; args: string[]; env?: Record<string, string> }
 
@@ -108,5 +115,32 @@ describe('login state as the real CLIs print it', () => {
     expect(await auth.codexStatus('/bin/codex', HOME)).toBe('logged-out')
     expect(await auth.claudeStatus('/bin/claude')).toBe('logged-out')
     expect(await auth.claudeStatus('/bin/claude')).toBe('logged-in')
+  })
+})
+
+describe('spawnRun', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  // covers: Test-1547
+  it('runs the CLI with the allow-listed environment plus what the caller adds', async () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'k')
+    vi.stubEnv('OPENAI_API_KEY', 'k')
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '/c')
+    vi.stubEnv('NODE_OPTIONS', '--require x')
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      kill: vi.fn()
+    })
+    vi.mocked(spawn).mockImplementationOnce(() => child as unknown as ChildProcess)
+    const done = spawnRun('/bin/codex', ['login', 'status'], { env: { CODEX_HOME: '/app/codex' } })
+    child.emit('close', 0)
+    await done
+    const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env as Record<string, string>
+    for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR', 'NODE_OPTIONS'])
+      expect(env[k]).toBeUndefined()
+    expect(env.PATH).toBe(process.env.PATH)
+    expect(env.HOME).toBe(process.env.HOME)
+    expect(env.CODEX_HOME).toBe('/app/codex')
   })
 })

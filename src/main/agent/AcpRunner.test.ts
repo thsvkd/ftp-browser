@@ -8,11 +8,18 @@ import {
   adapterEnv,
   buildLaunch,
   createAcpRunner,
+  spawnAdapterProcess,
   type AdapterLaunch,
   type AgentProvider,
   type RunnerEvent
 } from './AcpRunner'
 import type { LoginState } from './cliAuth'
+
+// 실제 spawn으로 흘려보내되 호출 인자를 볼 수 있게 한다
+vi.mock('child_process', async (orig) => {
+  const m = await orig<typeof import('child_process')>()
+  return { ...m, spawn: vi.fn(m.spawn) }
+})
 
 const MOCK = fileURLToPath(new URL('./__fixtures__/mockAcpAgent.mjs', import.meta.url))
 const MCP = { url: 'http://127.0.0.1:47821/mcp', token: 'builtin-token-xyz' }
@@ -383,5 +390,26 @@ describe('adapter environment', () => {
     expect(env.CODEX_HOME).toBe(join(dir, 'agent', 'codex'))
     expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
     expect(env.PATH).toBe('/usr/bin')
+  })
+})
+
+describe('adapter spawn wiring', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  // covers: Test-1546
+  it('spawns the adapter with the allow-listed environment, not process.env', () => {
+    vi.stubEnv('ANTHROPIC_API_KEY', 'k')
+    vi.stubEnv('OPENAI_API_KEY', 'k')
+    vi.stubEnv('CLAUDE_CONFIG_DIR', '/c')
+    vi.stubEnv('NODE_OPTIONS', '--require x')
+    vi.mocked(spawn).mockImplementationOnce(() => ({}) as ChildProcess)
+    spawnAdapterProcess(buildLaunch('claude', '/bin/claude', dir))
+    const env = vi.mocked(spawn).mock.calls.at(-1)?.[2]?.env as Record<string, string>
+    for (const k of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CLAUDE_CONFIG_DIR', 'NODE_OPTIONS'])
+      expect(env[k]).toBeUndefined()
+    expect(env.PATH).toBe(process.env.PATH)
+    expect(env.HOME).toBe(process.env.HOME)
+    expect(env.ELECTRON_RUN_AS_NODE).toBe('1')
+    expect(env.CLAUDE_CODE_EXECUTABLE).toBe('/bin/claude')
   })
 })
