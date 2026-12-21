@@ -209,7 +209,7 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   renderer bugs that assumes an uncompromised renderer). A closing window, including one recreated
   by macOS `activate`, ends the chat, sign-in, waiting cards and the reported tabs
   (`endChatWhenWindowCloses`). The spec's B20 tables are the channel list (19 channels;
-  `agent:logout` came with 4b). Test numbers 1572–1585 and 1605–1611.
+  `agent:logout` came with 4b). Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
 - Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
   (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
   state/pending cards/grants after a reload). The right rail has Info and Agent tabs
@@ -221,7 +221,14 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   `mcp/cardDetails.ts` via `GateCall.inspect`: delete target kinds and bounded folder counts, overwrite
   size/mtime comparison, unescaped full paths; read-only, 5 s limit, never used for decisions). The
   renderer escapes `fullPaths` with `shared/escapeUnsafe.ts`.
-  Test numbers 1586–1604, 1612–1619 and the `covers` of 1425–1430.
+  Safety rules (Test-1620–1636): a card that just came first keeps Allow and Allow for this session
+  disabled for 400 ms (`ALLOW_DELAY_MS`; Deny works at once) and locks its buttons after answering;
+  main puts every path in `fullPaths` (up to 2,000) and a card that could not list them all cannot be
+  allowed; the renderer never trusts `canAllowSession` on a delete; the confirm dialogs for Auto and for
+  turning off the overwrite/delete question start on Cancel (`ConfirmRequest.focusCancel`; plain delete
+  confirmations still start on the confirm button); Back to Ask all clears every step the user turned on;
+  `--dgx` is the text color on `--dg` (contrast test in `styles/contrast.test.ts`).
+  Test numbers 1586–1604, 1612–1636 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.
