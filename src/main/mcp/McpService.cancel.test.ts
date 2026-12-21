@@ -1,0 +1,135 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import Database from 'better-sqlite3'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { McpService, type Audience } from './McpService'
+import { createMcpToolServer } from './mcpTools'
+import { createApprovalGate, type ApprovalGate } from './approvalGate'
+import { createHarness, type Harness } from './__fixtures__/agentHarness'
+
+let db: Database.Database
+let service: McpService
+let userData: string
+let gate: ApprovalGate
+let h: Harness
+
+beforeEach(async () => {
+  db = new Database(':memory:')
+  db.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+  userData = mkdtempSync(join(tmpdir(), 'ftpb-cancel-'))
+  h = createHarness()
+  gate = createApprovalGate()
+  service = new McpService(
+    db,
+    (audience: Audience) =>
+      createMcpToolServer(audience === 'builtin' ? { ...h.deps, audience, gate } : h.deps),
+    0,
+    { userDataDir: userData, version: '0.0.0-test' }
+  )
+  await service.setEnabled(true)
+})
+
+afterEach(async () => {
+  gate.cancelAll()
+  await service.stop()
+  db.close()
+  rmSync(userData, { recursive: true, force: true })
+})
+
+const until = async (done: () => boolean): Promise<void> => {
+  for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 20))
+}
+
+async function sdkClient(): Promise<Client> {
+  const client = new Client({ name: 'test-client', version: '1.0.0' })
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(service.getState().url), {
+      requestInit: { headers: { Authorization: `Bearer ${service.builtinToken()}` } }
+    })
+  )
+  return client
+}
+
+/** 카드가 하나 뜰 때까지 기다린 뒤 그 카드의 id를 돌려준다 */
+async function cardId(): Promise<string> {
+  await until(() => gate.pendingCount() === 1)
+  expect(gate.pendingCount()).toBe(1)
+  return gate.pending()[0].id
+}
+
+/** 취소된 호출의 카드는 닫혀야 하고, 늦게 허용해도 도구는 실행되지 않아야 한다 */
+async function expectClosedAndNotRun(id: string): Promise<void> {
+  await until(() => gate.pendingCount() === 0)
+  expect(gate.pendingCount()).toBe(0)
+  expect(gate.respond(id, 'allow')).toBe(false)
+  await new Promise((r) => setTimeout(r, 50))
+  expect(h.remote.nodes.has('/made')).toBe(false)
+}
+
+describe('McpService: a call the agent gave up on', () => {
+  // covers: Test-1493
+  it('closes the card when the HTTP connection is dropped', async () => {
+    const controller = new AbortController()
+    const sent = fetch(service.getState().url, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${service.builtinToken()}`
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'create_directory', arguments: { path: '/made' } }
+      })
+    }).catch(() => undefined)
+    const id = await cardId()
+    controller.abort()
+    await sent
+    await expectClosedAndNotRun(id)
+  })
+
+  // covers: Test-1493
+  it('closes the card when the client times the call out and only sends a cancel notification', async () => {
+    const client = await sdkClient()
+    const running = client
+      .callTool({ name: 'create_directory', arguments: { path: '/made' } }, { timeout: 300 })
+      .catch((err: unknown) => err)
+    const id = await cardId()
+    expect(await running).toBeInstanceOf(Error)
+    await expectClosedAndNotRun(id)
+    await client.close()
+  })
+
+  // covers: Test-1493
+  it('closes the card when the client aborts the call with a signal', async () => {
+    const client = await sdkClient()
+    const controller = new AbortController()
+    const running = client
+      .callTool(
+        { name: 'create_directory', arguments: { path: '/made' } },
+        { signal: controller.signal }
+      )
+      .catch((err: unknown) => err)
+    const id = await cardId()
+    controller.abort()
+    expect(await running).toBeDefined()
+    await expectClosedAndNotRun(id)
+    await client.close()
+  })
+
+  // covers: Test-1493
+  it('still runs a call that was not cancelled once the user allows it', async () => {
+    const client = await sdkClient()
+    const running = client.callTool({ name: 'create_directory', arguments: { path: '/made' } })
+    const id = await cardId()
+    expect(gate.respond(id, 'allow')).toBe(true)
+    expect((await running).isError).toBeFalsy()
+    expect(h.remote.nodes.has('/made')).toBe(true)
+    await client.close()
+  })
+})

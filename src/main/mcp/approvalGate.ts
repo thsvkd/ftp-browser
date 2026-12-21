@@ -16,6 +16,8 @@ const rank = (risk: Risk): number => ORDER.indexOf(risk)
 const AUTO_BELOW: Record<Preset, number> = { all: 1, edit: 3, auto: 5 }
 /** 기다리는 카드가 이보다 많으면 새 호출은 묻지 않고 거절한다(승인 피로와 메모리) */
 const MAX_PENDING = 20
+/** 사용자가 이 시간 안에 답하지 않으면 카드는 만료되고 호출은 `TIMEOUT`으로 끝난다(취소 신호가 닿지 않는 경우의 안전장치) */
+export const CARD_EXPIRES_MS = 30 * 60_000
 /** 카드에 싣는 경로의 수와 길이 */
 const MAX_PATHS = 50
 const MAX_PATH_LENGTH = 200
@@ -67,6 +69,8 @@ export interface ApprovalRequest {
   /** `chmod`의 권한 값 */
   mode?: string
   jobIds?: string[]
+  /** `retry_jobs`·`cancel_jobs`가 건드리는 작업의 서버와 대상 */
+  jobs?: Array<{ server?: string; path: string }>
   /** 삭제는 휴지통이 없어 되돌릴 수 없다 */
   irreversible: boolean
   /** 삭제에는 "이 세션 동안 허용"이 없다(B12) */
@@ -133,7 +137,8 @@ function affectedDirs(tool: string, input: Record<string, unknown>, mod: typeof 
 
 const under = (mod: typeof path, prefix: string, p: string): boolean => {
   const rel = mod.relative(prefix, p)
-  return rel === '' || (!rel.startsWith('..') && !mod.isAbsolute(rel))
+  // `..cache`처럼 점 두 개로 시작하는 폴더 이름은 상위로 나가는 경로가 아니다
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${mod.sep}`) && !mod.isAbsolute(rel))
 }
 
 /**
@@ -145,14 +150,18 @@ function sessionDir(
   input: Record<string, unknown>,
   mod: typeof path
 ): string | undefined {
-  const dirs = [...new Set(affectedDirs(tool, input, mod))]
+  // `connect`의 `server`는 연결 키가 아니라 저장 서버 번호라 허용 키로 쓸 수 없고, 연결은 드물어 묻는다
+  if (tool === 'connect') return undefined
+  // `/data/..`처럼 루트로 풀리는 경로를 루트로 본다
+  const dirs = [...new Set(affectedDirs(tool, input, mod).map((dir) => mod.normalize(dir)))]
   return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
 }
 
-/* eslint-disable no-control-regex */
+/** 눈속임이 되는 문자: 제어·서식(방향 바꿈, 폭 없는 문자, 태그), 줄·문단 구분, 보이지 않는 채움 문자, 변이 선택자, ASCII 공백이 아닌 공백 */
 const UNSAFE =
-  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g
-/* eslint-enable no-control-regex */
+  // 결합 문자(U+034F, 변이 선택자)를 일부러 문자 집합에 넣는다
+  // eslint-disable-next-line no-misleading-character-class
+  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
 
 /** 카드에 보일 경로: 눈속임이 되는 문자를 이스케이프하고 긴 경로는 가운데를 줄인다 */
 function show(p: string): string {
@@ -205,7 +214,7 @@ export function createApprovalGate(
   let preset: Preset = store.get('agentPreset') === 'edit' ? 'edit' : 'all'
   let overrides = loadOverrides(store.get('agentOverrides'))
   const grants: Grant[] = []
-  type Closing = Answer | 'stopped' | 'disconnected'
+  type Closing = Answer | 'stopped' | 'disconnected' | 'expired'
   const pending = new Map<string, { request: ApprovalRequest; finish: (answer: Closing) => void }>()
   /** `cancelAll`이 불릴 때마다 오른다: 그 전에 시작한 호출은 재분류 중이었어도 끝난다 */
   let generation = 0
@@ -294,6 +303,7 @@ export function createApprovalGate(
       ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(jobIds.length > 0 ? { jobIds } : {}),
+      ...(jobs.length > 0 ? { jobs } : {}),
       irreversible: risk === 'delete',
       canAllowSession:
         risk !== 'delete' && sessionDir(call.tool, input, pathModule(call.tool)) !== undefined
@@ -312,21 +322,34 @@ export function createApprovalGate(
     return new Promise<Answer>((resolve, reject) => {
       const finish = (answer: Closing): void => {
         if (!pending.delete(id)) return
+        clearTimeout(timer)
+        // 창이 이미 닫혀 알림이 던져도 호출은 끝나야 하고, 다른 카드를 닫는 반복도 이어져야 한다
         try {
           emit({
             type: 'closed',
             id,
-            reason: answer === 'stopped' || answer === 'disconnected' ? answer : 'answered'
+            reason:
+              answer === 'stopped' || answer === 'expired'
+                ? 'stopped'
+                : answer === 'disconnected'
+                  ? answer
+                  : 'answered'
           })
-        } finally {
-          if (answer === 'stopped') reject(stoppedError())
-          else if (answer === 'disconnected')
-            reject(
-              new AgentError('NOT_CONNECTED', 'The connection closed while waiting for approval.')
-            )
-          else resolve(answer)
+        } catch {
+          // 카드가 닫힌 것을 알리지 못했을 뿐이다
         }
+        if (answer === 'stopped') reject(stoppedError())
+        else if (answer === 'expired')
+          reject(
+            new AgentError('TIMEOUT', 'The user did not answer in time, so the request expired.')
+          )
+        else if (answer === 'disconnected')
+          reject(
+            new AgentError('NOT_CONNECTED', 'The connection closed while waiting for approval.')
+          )
+        else resolve(answer)
       }
+      const timer = setTimeout(() => finish('expired'), CARD_EXPIRES_MS)
       pending.set(id, { request, finish })
       halt?.catch(() => finish('stopped'))
       try {
@@ -334,13 +357,17 @@ export function createApprovalGate(
       } catch (err) {
         // 카드를 보여 주지 못했다: 기다리게 두지 않고 호출을 실패시킨다
         pending.delete(id)
+        clearTimeout(timer)
         reject(err)
       }
     })
   }
 
   async function decide(call: GateCall, gen: number): Promise<Record<string, unknown>> {
-    if (call.tool === 'delete' && strings(call.input.paths).includes('/')) {
+    if (
+      call.tool === 'delete' &&
+      strings(call.input.paths).some((p) => path.posix.normalize(p) === '/')
+    ) {
       throw new AgentError('INVALID_PATH', 'Refusing to delete the root folder.')
     }
     const halt =
@@ -379,6 +406,8 @@ export function createApprovalGate(
       if (approved !== undefined && rank(risk) <= rank(approved)) return input
       if (autoRuns(risk) || granted(pinned, risk, server)) return input
       const answer = await ask(pinned, risk, halt)
+      // 응답이 온 사이에 중지됐다면 허용을 남기지 않고 끝낸다
+      if (cancelled()) throw stoppedError()
       if (answer !== 'allow' && answer !== 'allow-session')
         throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
       approved = risk
@@ -422,7 +451,8 @@ export function createApprovalGate(
 
     pendingCount: (): number => pending.size,
 
-    pending: (): ApprovalRequest[] => [...pending.values()].map((entry) => entry.request),
+    pending: (): ApprovalRequest[] =>
+      [...pending.values()].map((entry) => structuredClone(entry.request)),
 
     /** 에이전트가 끝나면 기다리던 카드를 모두 닫는다 */
     cancelAll(): void {
@@ -432,10 +462,16 @@ export function createApprovalGate(
 
     /** 그 연결이 끊기면 그 서버의 세션 허용을 지우고 그 서버를 기다리는 카드를 닫는다(B12) */
     dropServer(server: string): void {
-      for (const { request, finish } of [...pending.values()])
-        if (request.server === server || request.sourceServer === server) finish('disconnected')
+      for (const { request, finish } of [...pending.values()]) {
+        const touched = [
+          request.server,
+          request.sourceServer,
+          ...(request.jobs ?? []).map((j) => j.server)
+        ]
+        if (touched.includes(server)) finish('disconnected')
+      }
       for (let i = grants.length - 1; i >= 0; i--)
-        if (grants[i].server === server) grants.splice(i, 1)
+        if (grants[i].server === server || grants[i].source === server) grants.splice(i, 1)
     },
 
     /**

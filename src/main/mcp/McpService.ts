@@ -11,6 +11,7 @@ import {
 import { MCP_PORT } from '@shared/constants'
 import type { McpState } from '@shared/types/mcp'
 import { removeDiscovery, writeDiscovery } from './discovery'
+import { runWithDrop } from './connectionDrop'
 
 /** Claude Code에 이 앱을 user 스코프 HTTP MCP 서버로 등록하는 명령 */
 export function buildClaudeCodeCommand(url: string, token: string): string {
@@ -164,7 +165,12 @@ export class McpService {
         respondError(res, 404, 'Not found')
         return
       }
-      void nodeHandlers[audience](req, res)
+      // 응답을 마치기 전에 연결이 끊기면 그 요청을 기다리는 승인 카드를 닫을 수 있게 알린다
+      const dropped = new AbortController()
+      res.on('close', () => {
+        if (!res.writableFinished) dropped.abort()
+      })
+      void runWithDrop(dropped.signal, () => nodeHandlers[audience](req, res))
     })
     try {
       // 'error' 리스너를 listen 뒤에도 남겨 둔다. 리스너 없는 'error'는 main 프로세스를 죽인다.

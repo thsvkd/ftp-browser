@@ -16,6 +16,7 @@ import { localGuard, skippingFs, type LocalGuard } from './localPolicy'
 import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
 import type { UiContextStore } from './uiContext'
 import type { ApprovalGate } from './approvalGate'
+import { dropSignal } from './connectionDrop'
 import type { JobTracker } from './jobTracker'
 
 export interface PreviewRequest {
@@ -915,6 +916,13 @@ const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
     ? []
     : ['server', 'sourceServer'].filter((key) => Object.hasOwn(def.input.shape, key))
 
+/**
+ * 승인을 기다리는 내장 호출. 상태 없는 핸들러는 요청마다 새 서버를 만들어 취소 알림(`notifications/cancelled`)이
+ * 기다리는 호출에 닿지 않으므로, 호출 id로 찾아 직접 abort한다. id는 클라이언트마다 겹칠 수 있고 겹치면 다른
+ * 호출이 취소되지만, 그쪽이 안전하다(호출은 다시 하면 되고 카드가 남아 실행되는 것보다 낫다).
+ */
+const waiting = new Map<string, AbortController>()
+
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */
 export function createMcpToolServer(deps: McpToolDeps): McpServer {
   // 외부 에이전트 호출은 게이트를 거치지 않는다(B13). 게이트 없는 내장 서버는 모든 호출을 묻지 않고 실행하게 되므로 만들지 않는다.
@@ -924,6 +932,12 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
     { name: 'ftp-browser', version: deps.version },
     { instructions: deps.audience === 'builtin' ? BUILTIN_INSTRUCTIONS : INSTRUCTIONS }
   )
+  if (gate) {
+    server.server.setNotificationHandler('notifications/cancelled', (note) => {
+      const { requestId } = note.params
+      if (requestId !== undefined) waiting.get(String(requestId))?.abort()
+    })
+  }
   for (const def of TOOLS) {
     if (def.builtinOnly && deps.audience !== 'builtin') continue
     const [standardLine, readOnlyHint, destructiveHint] = RISKS[riskOfTool(def.name)]
@@ -946,16 +960,17 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
           ctx.http?.req?.headers.get('user-agent')
         )
         let call: ActivityCall | undefined
+        const cancelled = new AbortController()
         try {
           call = deps.activity?.begin(def.name, input, client)
           const callDeps = call ? { ...deps, track: call.track, stopped: call.isStopped } : deps
-          // 에이전트의 취소 알림(`mcpReq.signal`)이나 HTTP 연결 끊김(`http.req.signal`) 중 먼저 오는 것.
+          // 에이전트의 취소(`mcpReq.signal`, 별도 요청으로 온 취소 알림), HTTP 연결 끊김 중 먼저 오는 것.
           // `AbortSignal.any`는 합친 신호를 약하게만 잡으므로 직접 잇는다.
-          const cancelled = new AbortController()
-          for (const source of [ctx.mcpReq.signal, ctx.http?.req?.signal]) {
+          for (const source of [ctx.mcpReq.signal, ctx.http?.req?.signal, dropSignal()]) {
             if (source?.aborted) cancelled.abort()
             else source?.addEventListener('abort', () => cancelled.abort(), { once: true })
           }
+          if (gate) waiting.set(String(ctx.mcpReq.id), cancelled)
           // 내장 에이전트의 호출은 승인이 날 때까지 도구를 시작하지 않는다. 승인된 입력은 서버를 묶은 것이다.
           const run = (async () =>
             def.run(
@@ -987,6 +1002,9 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
           const { code, message } = err instanceof ops.AgentError ? err : classifyError(err)
           return codedError(code, message)
         } finally {
+          if (waiting.get(String(ctx.mcpReq.id))?.signal === cancelled.signal) {
+            waiting.delete(String(ctx.mcpReq.id))
+          }
           call?.end()
         }
       }

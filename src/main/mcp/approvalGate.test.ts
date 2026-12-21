@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { homedir } from 'os'
 import path from 'path'
 import {
+  CARD_EXPIRES_MS,
   createApprovalGate,
   type ApprovalGate,
   type ApprovalRequest,
@@ -373,7 +374,8 @@ describe('approvalGate hardening', () => {
     await settle()
     expect(gate.pendingCount()).toBe(20)
     await expect(gate.authorize(callOf('x', 'write'))).rejects.toMatchObject({
-      code: 'TOO_MANY_PENDING'
+      code: 'TOO_MANY_PENDING',
+      message: expect.stringContaining('Wait until the user answers')
     })
     expect(gate.pendingCount()).toBe(20)
     gate.cancelAll()
@@ -457,6 +459,37 @@ describe('approvalGate hardening', () => {
   })
 
   // covers: Test-1494
+  it('escapes invisible filler, separator, tag and space characters, and keeps ordinary text', async () => {
+    const odd = [
+      'a\u00A0b', // 줄 바꾸지 않는 공백
+      'a\u3000b', // 전각 공백
+      'a\u2028b', // 줄 구분
+      'a\u00ADb', // 보이지 않는 하이픈
+      'a\u3164b', // 한글 채움 문자
+      'a\u034Fb',
+      'a\uFE0Fb', // 변이 선택자
+      'a\u{E0041}b' // 태그 문자
+    ]
+    const pending = gate.authorize(callOf('delete', 'delete', { paths: [...odd, '/문서/a b.txt'] }))
+    await settle()
+    const shown = last().paths
+    for (const path of shown.slice(0, odd.length)) expect(path).toMatch(/^a\\u\{[0-9A-F]+\}b$/)
+    expect(shown.at(-1)).toBe('/문서/a b.txt')
+    gate.respond(last().id, 'allow')
+    await pending
+  })
+
+  // covers: Test-1493
+  it('hands out copies of the waiting cards', async () => {
+    const pending = gate.authorize(callOf('x', 'write', { path: '/a/f' }))
+    await settle()
+    gate.pending()[0].paths.push('/injected')
+    expect(gate.pending()[0].paths).toEqual(['/a/f'])
+    gate.respond(last().id, 'allow')
+    await pending
+  })
+
+  // covers: Test-1494
   it('puts the chmod mode and the jobs a retry or cancel touches on the card', async () => {
     const chmod = gate.authorize(callOf('chmod', 'write', { path: '/a', mode: '777' }))
     await settle()
@@ -527,6 +560,147 @@ describe('approvalGate hardening', () => {
       }
     })
     expect(input.server).toBe(a)
+  })
+
+  // covers: Test-1496
+  it('lets a card expire after the user stays away, and ends the call with TIMEOUT', async () => {
+    vi.useFakeTimers()
+    try {
+      const pending = gate.authorize(callOf('x', 'write'))
+      const outcome = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(CARD_EXPIRES_MS - 1)
+      expect(gate.pendingCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(2)
+      await outcome
+      expect(gate.pendingCount()).toBe(0)
+      expect(events.at(-1)).toMatchObject({ type: 'closed', reason: 'stopped' })
+      // 응답한 카드의 타이머는 남지 않는다
+      const answered = gate.authorize(callOf('x', 'write'))
+      await vi.advanceTimersByTimeAsync(0)
+      gate.respond(last().id, 'allow')
+      await answered
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // covers: Test-1497
+  it('gives no session allowance to connect, whose server is a saved id and not a connection key', async () => {
+    const first = gate.authorize(callOf('connect', 'write', { server: 1, path: '/a/b' }))
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'allow-session')
+    await first
+    const second = gate.authorize(callOf('connect', 'write', { server: 2, path: '/a/c' }))
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await second.catch(() => undefined)
+  })
+
+  // covers: Test-1498
+  it('closes every card when a subscriber throws on the closed event', async () => {
+    const a = gate.authorize(callOf('x', 'write', { path: '/a/f' }))
+    const b = gate.authorize(callOf('x', 'write', { path: '/b/f' }))
+    const outcomes = [a, b].map((p) => expect(p).rejects.toMatchObject({ code: 'STOPPED_BY_USER' }))
+    await settle()
+    gate.subscribe((event) => {
+      if (event.type === 'closed') throw new Error('window gone')
+    })
+    gate.cancelAll()
+    await Promise.all(outcomes)
+    expect(gate.pendingCount()).toBe(0)
+
+    const answered = gate.authorize(callOf('x', 'write'))
+    await settle()
+    expect(() => gate.respond(last().id, 'allow')).not.toThrow()
+    await answered
+  })
+
+  // covers: Test-1499
+  it('shows the server of each job on a card and closes it when any of those servers disconnects', async () => {
+    const jobs = [
+      { id: 'j1', server: 'me@a.lan:21', remotePath: '/pub/a.txt', sourcePath: undefined },
+      { id: 'j2', server: 'me@b.lan:21', remotePath: '/pub/b.txt', sourcePath: undefined }
+    ]
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: ['j1', 'j2'] }),
+      deps: { transfers: { getAll: () => jobs } } as never
+    })
+    const outcome = expect(retry).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await settle()
+    expect(last().jobs).toEqual([
+      { server: 'me@a.lan:21', path: '/pub/a.txt' },
+      { server: 'me@b.lan:21', path: '/pub/b.txt' }
+    ])
+    gate.dropServer('me@b.lan:21')
+    await outcome
+    expect(gate.pendingCount()).toBe(0)
+  })
+
+  // covers: Test-1500
+  it('leaves no session allowance and starts nothing when cancelAll runs while the answer is being applied', async () => {
+    const first = gate.authorize(callOf('rename', 'write', { from: '/d/a', to: '/d/b' }))
+    await settle()
+    const request = last()
+    const outcome = expect(first).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+    gate.respond(request.id, 'allow-session')
+    gate.cancelAll() // 응답은 이미 약속을 풀었지만 호출은 아직 이어지지 않았다
+    await outcome
+    const again = gate.authorize(callOf('rename', 'write', { from: '/d/c', to: '/d/e' }))
+    await settle()
+    expect(requests(events)).toHaveLength(2) // 허용이 남아 있다면 묻지 않았을 것이다
+    gate.respond(last().id, 'deny')
+    await again.catch(() => undefined)
+  })
+
+  // covers: Test-1501
+  it('judges the root and the session folder on a normalized path', async () => {
+    await expect(
+      gate.authorize(callOf('delete', 'delete', { paths: ['/data/..'] }))
+    ).rejects.toMatchObject({ code: 'INVALID_PATH' })
+    const upload = gate.authorize(
+      callOf('upload', 'upload', {
+        server: 'me@a.lan:21',
+        remoteDir: '/data/..',
+        localPaths: ['/l/a']
+      })
+    )
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'deny')
+    await upload.catch(() => undefined)
+  })
+
+  // covers: Test-1502
+  it('drops a copy allowance when the source server disconnects, and allows folders that start with two dots', async () => {
+    const copy = (): GateCall =>
+      callOf('copy_between_servers', 'upload', {
+        sourceServer: 'me@a.lan:21',
+        server: 'me@b.lan:21',
+        destDir: '/pub',
+        remotePaths: ['/x']
+      })
+    const first = gate.authorize(copy())
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    gate.dropServer('me@a.lan:21')
+    const again = gate.authorize(copy())
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await again.catch(() => undefined)
+
+    const dots = (path: string): GateCall =>
+      callOf('create_directory', 'write', { server: 'me@a.lan:21', path })
+    const grant = gate.authorize(dots('/pub/a'))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await grant
+    await gate.authorize(dots('/pub/..cache/b'))
+    expect(requests(events)).toHaveLength(3)
   })
 
   // covers: Test-1495
@@ -660,6 +834,32 @@ describe('the gate in the tool server', () => {
       expect(result.isError).toBeFalsy()
       expect(h.hub.enqueueRelay.mock.calls[0].slice(0, 2)).toEqual([nas, backup])
     }
+  })
+
+  // covers: Test-1492
+  it('runs copy_between_servers on the destination it was pinned to, even if the last used connection changes while it is rated', async () => {
+    const nas = connKey('nas.local', 21, 'me')
+    const backup = connKey('backup.local', 21, 'me')
+    const third = connKey('third.local', 21, 'me')
+    const backupRemote = h.connections.add(backup).addDir('/dest')
+    h.connections.add(third).addDir('/dest')
+    h.remote.addDir('/photos').addFile('/photos/a.jpg', 10)
+    gate.setPreset('edit')
+    h.deps.target.last = backup
+    const list = backupRemote.list.getMockImplementation()!
+    backupRemote.list.mockImplementation(async (dir: string) => {
+      h.deps.target.last = third // 분류가 기다리는 동안 마지막 사용 연결이 바뀐다
+      return list(dir)
+    })
+    const client = await builtin()
+    const result = await call(client, 'copy_between_servers', {
+      sourceServer: nas,
+      remotePaths: ['/photos'],
+      destDir: '/dest'
+    })
+    expect(result.isError).toBeFalsy()
+    expect(h.deps.target.last).toBe(third)
+    expect(h.hub.enqueueRelay.mock.calls[0].slice(0, 2)).toEqual([nas, backup])
   })
 
   // covers: Test-1494
