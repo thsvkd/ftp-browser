@@ -61,7 +61,7 @@ describe('approvalGate', () => {
   })
 
   // covers: Test-1400
-  it('modo "모두 확인" runs only reads by itself and waits for the rest', async () => {
+  it('modo "모두 묻기" runs only reads by itself and waits for the rest', async () => {
     await gate.authorize(callOf('list_directory', 'read'))
     expect(requests(events)).toHaveLength(0)
     for (const risk of ['write', 'upload', 'overwrite', 'delete'] as const) {
@@ -116,7 +116,7 @@ describe('approvalGate', () => {
   })
 
   // covers: Test-1487
-  it('returns to "모두 확인" after a restart even if auto was on', () => {
+  it('returns to "모두 묻기" after a restart even if auto was on', () => {
     const store = memory()
     const first = createApprovalGate(store)
     first.setPreset('edit')

@@ -17,7 +17,7 @@ const GUIDE: MessageKey[] = [
 ]
 type Choice = 'follow' | 'ask' | 'auto'
 
-/** 설정 대화상자의 에이전트 절: 사용 안내, 로그인, 단계별 확인, 허용 폴더. 승인 모드는 패널 머리글에서 고른다. */
+/** 설정 대화상자의 에이전트 절: 사용 안내, 로그인, 단계별 승인, 허용 폴더. 승인 모드는 패널 머리글에서 고른다. */
 export function AgentSettings(): React.JSX.Element {
   const t = useT()
   const overrides = useAgentStore((s) => s.policy.overrides)

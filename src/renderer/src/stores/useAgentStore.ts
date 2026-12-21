@@ -88,7 +88,7 @@ interface AgentStore {
   revokeGrant: (id: string) => Promise<void>
   changePreset: (preset: Preset) => Promise<void>
   changeOverride: (risk: Risk, auto: boolean | null) => Promise<void>
-  /** "모두 확인으로 돌아가기": 자동 프리셋과 켜 둔 단계별 자동 승인 전부를 푼다(B10) */
+  /** "모두 묻기로 돌아가기": 자동 프리셋과 켜 둔 단계별 자동 승인 전부를 푼다(B10) */
   restoreAskAll: () => Promise<void>
   loadFolders: () => Promise<void>
   saveFolders: (paths: string[]) => Promise<AllowedFolders | null>
