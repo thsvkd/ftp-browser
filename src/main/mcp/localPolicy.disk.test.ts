@@ -51,6 +51,22 @@ describe('the on-disk spelling of the last name of a source', () => {
   )
 })
 
+describe('the on-disk spelling of a repository folder', () => {
+  it.skipIf(process.platform === 'win32')(
+    'keeps a bare repository from being renamed under another spelling',
+    async () => {
+      // covers: Test-1477
+      const written = path.join(work, 'bare.git.')
+      await fs.mkdir(written)
+      const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises')
+      vi.mocked(realpath).mockImplementation((async (p: string) =>
+        p === written ? path.join(work, 'bare.git') : actual.realpath(p)) as typeof realpath)
+      const guard = localGuard([], () => [work])
+      await expect(guard.check(written, 'source')).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    }
+  )
+})
+
 describe('network and device paths on Windows', () => {
   it('are refused before any file system call, so no SMB connection or NTLM login can start', async () => {
     // covers: Test-1480
