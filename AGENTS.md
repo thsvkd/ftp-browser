@@ -217,7 +217,11 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   default focus to Deny; Auto and a turned-off overwrite/delete question go through a confirm
   dialog and send `confirmed: true`. Agent text is rendered as React text nodes only (no HTML,
   images or links). All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
-  Test numbers 1586–1604 and the `covers` of 1425–1430.
+  Cards show what main read before asking (`ApprovalRequest.targets`, `overwrites`, `fullPaths`, from
+  `mcp/cardDetails.ts` via `GateCall.inspect`: delete target kinds and bounded folder counts, overwrite
+  size/mtime comparison, unescaped full paths; read-only, 5 s limit, never used for decisions). The
+  renderer escapes `fullPaths` with `shared/escapeUnsafe.ts`.
+  Test numbers 1586–1604, 1612–1619 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.
