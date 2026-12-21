@@ -31,6 +31,9 @@
     "test:mutation": "stryker run"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.117.1",
+    "@agentclientprotocol/codex-acp": "2.16.0",
+    "@agentclientprotocol/sdk": "2.15.0",
     "@electron-toolkit/preload": "^3.0.2",
     "@modelcontextprotocol/node": "^2.1.1",
     "@modelcontextprotocol/server": "^2.3.0",
