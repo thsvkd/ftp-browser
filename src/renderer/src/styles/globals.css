@@ -492,8 +492,20 @@ main[data-region='content']:has(+ div > #rail-pane[data-collapsed='true']) {
     opacity: 0.6;
   }
 }
+/* 승인을 기다리는 카드 영역(builtin-agent B11): 맥동으로 눈에 띄게 한다. 움직임을 줄인 설정에서는 정지한 테두리만 남는다 */
+.agent-pulse {
+  animation: agent-pulse 1.8s ease-in-out infinite;
+}
+@keyframes agent-pulse {
+  50% {
+    box-shadow: inset 0 3px 0 0 var(--dg);
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-pulse {
+    animation: none;
+  }
   .side-pane[data-animate='true'] {
     transition: none;
   }
