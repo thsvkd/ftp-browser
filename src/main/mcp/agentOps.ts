@@ -430,7 +430,7 @@ export async function remoteExists(
  * 않게 peek로 고른다. `server`가 없고 연결이 보내는 쪽 말고 하나뿐이면 그것이 받는 쪽이다. `remember`가 거짓이면
  * (위험도 분류) 마지막 사용 연결을 바꾸지 않는다.
  */
-function relayEnds(
+export function relayEnds(
   deps: AgentDeps,
   sourceServer: number | string,
   server: number | string | undefined,

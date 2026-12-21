@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { homedir } from 'os'
+import path from 'path'
 import {
   createApprovalGate,
   type ApprovalGate,
@@ -9,12 +10,14 @@ import {
 } from './approvalGate'
 import type { Risk } from './riskPolicy'
 import {
+  addServer,
   call,
   connectClient,
   createHarness,
   textOf,
   type Harness
 } from './__fixtures__/agentHarness'
+import { connKey } from '@shared/connKey'
 import type { McpToolDeps } from './mcpTools'
 import type { SettingsStore } from './approvalGate'
 
@@ -259,6 +262,281 @@ describe('approvalGate', () => {
   })
 })
 
+describe('approvalGate hardening', () => {
+  let gate: ApprovalGate
+  let events: GateEvent[]
+  beforeEach(() => {
+    gate = createApprovalGate(memory())
+    events = watch(gate)
+  })
+  const last = (): ApprovalRequest => requests(events).at(-1)!
+
+  // covers: Test-1490
+  it('offers no session allowance when a call crosses folders or sits in the root', async () => {
+    const crossing = gate.authorize(callOf('rename', 'write', { from: '/a/f', to: '/b/f' }))
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'allow-session')
+    await crossing
+    // 허용한 것이 없으므로 다른 폴더의 같은 동작도 다시 묻는다
+    const other = gate.authorize(callOf('rename', 'write', { from: '/z/g', to: '/z/h' }))
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    expect(last().canAllowSession).toBe(true)
+    gate.respond(last().id, 'allow')
+    await other
+
+    // 이름이 `..`로 시작하는 폴더와 다른 폴더를 함께 건드려도 공통 조상으로 넓어지지 않는다
+    const dots = gate.authorize(callOf('rename', 'write', { from: '/work/f', to: '/..archive/f' }))
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'allow')
+    await dots
+
+    // 루트 폴더 안의 작업은 서버 전체를 허용하게 되므로 세션 허용이 없다
+    const root = gate.authorize(callOf('create_directory', 'write', { path: '/x' }))
+    await settle()
+    expect(last().canAllowSession).toBe(false)
+    gate.respond(last().id, 'allow')
+    await root
+  })
+
+  // covers: Test-1490
+  it('ends on drives that have no common folder instead of looping', async () => {
+    const win = createApprovalGate(memory(), { localPath: path.win32 })
+    const winEvents = watch(win)
+    const pending = win.authorize(
+      callOf('local_copy', 'write', { from: 'C:\\Users\\a\\x.txt', to: 'D:\\data\\x.txt' })
+    )
+    await settle()
+    const request = requests(winEvents)[0]
+    expect(request.canAllowSession).toBe(false)
+    win.respond(request.id, 'allow-session')
+    await pending
+  })
+
+  // covers: Test-1491
+  it('treats any answer other than allow and allow-session as a refusal', async () => {
+    for (const answer of ['Deny', '', undefined, null, {}, 'ALLOW', 1]) {
+      const pending = gate.authorize(callOf('x', 'write'))
+      const outcome = expect(pending).rejects.toMatchObject({ code: 'DENIED_BY_USER' })
+      await settle()
+      gate.respond(last().id, answer as never)
+      await outcome
+      expect(gate.pendingCount()).toBe(0)
+    }
+  })
+
+  // covers: Test-1492
+  it('keys a session allowance of copy_between_servers on the source server too', async () => {
+    const copy = (sourceServer: string): GateCall =>
+      callOf('copy_between_servers', 'upload', {
+        sourceServer,
+        server: 'me@b.lan:21',
+        destDir: '/pub',
+        remotePaths: ['/x']
+      })
+    const first = gate.authorize(copy('me@a.lan:21'))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    await gate.authorize(copy('me@a.lan:21'))
+    expect(requests(events)).toHaveLength(1)
+    const other = gate.authorize(copy('me@c.lan:21')) // 같은 받는 쪽, 다른 보내는 쪽
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await other.catch(() => undefined)
+  })
+
+  // covers: Test-1493
+  it('closes the card when the request is cancelled and refuses a call that was already cancelled', async () => {
+    const controller = new AbortController()
+    const pending = gate.authorize({ ...callOf('x', 'write'), signal: controller.signal })
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+    await settle()
+    expect(gate.pendingCount()).toBe(1)
+    controller.abort()
+    await outcome
+    expect(gate.pendingCount()).toBe(0)
+    expect(events.at(-1)).toMatchObject({ type: 'closed', reason: 'stopped' })
+    // 묻지 않고 실행하는 호출도 취소됐다면 시작하지 않는다
+    await expect(
+      gate.authorize({ ...callOf('list', 'read'), signal: AbortSignal.abort() })
+    ).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+  })
+
+  // covers: Test-1493
+  it('refuses new calls when too many cards are waiting', async () => {
+    const waiting = Array.from({ length: 20 }, () => gate.authorize(callOf('x', 'write')))
+    waiting.forEach((p) => p.catch(() => undefined))
+    await settle()
+    expect(gate.pendingCount()).toBe(20)
+    await expect(gate.authorize(callOf('x', 'write'))).rejects.toMatchObject({
+      code: 'TOO_MANY_PENDING'
+    })
+    expect(gate.pendingCount()).toBe(20)
+    gate.cancelAll()
+  })
+
+  // covers: Test-1493
+  it('closes the cards of a server that disconnects and keeps the others', async () => {
+    const a = gate.authorize(
+      callOf('rename', 'write', { server: 'me@a.lan:21', from: '/a', to: '/b' })
+    )
+    const b = gate.authorize(
+      callOf('rename', 'write', { server: 'me@b.lan:21', from: '/a', to: '/b' })
+    )
+    const outcome = expect(a).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await settle()
+    gate.dropServer('me@a.lan:21')
+    await outcome
+    expect(gate.pendingCount()).toBe(1)
+    expect(events.at(-1)).toMatchObject({ type: 'closed', reason: 'disconnected' })
+    gate.respond(requests(events)[1].id, 'allow')
+    await b
+  })
+
+  // covers: Test-1493
+  it('does not keep a card when a subscriber throws', async () => {
+    gate.subscribe(() => {
+      throw new Error('window gone')
+    })
+    await expect(gate.authorize(callOf('x', 'write'))).rejects.toThrow('window gone')
+    expect(gate.pendingCount()).toBe(0)
+  })
+
+  // covers: Test-1493
+  it('ends a call that was being rated when cancelAll ran, without a card', async () => {
+    let release = (): void => undefined
+    const slow: GateCall = {
+      ...callOf('x', 'write'),
+      classify: () => new Promise<Risk>((resolve) => (release = () => resolve('write')))
+    }
+    const pending = gate.authorize(slow)
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+    await settle()
+    gate.cancelAll()
+    release()
+    await outcome
+    expect(requests(events)).toHaveLength(0)
+  })
+
+  // covers: Test-1493
+  it('lists the cards that wait so a reloaded window can show them again', async () => {
+    expect(gate.pending()).toEqual([])
+    const pending = gate.authorize(callOf('x', 'write', { path: '/a/f' }))
+    await settle()
+    expect(gate.pending().map((r) => r.id)).toEqual([last().id])
+    gate.respond(last().id, 'allow')
+    await pending
+    expect(gate.pending()).toEqual([])
+  })
+
+  // covers: Test-1494
+  it('shows paths safely: escapes controls and direction marks, shortens, and caps the count', async () => {
+    const paths = ['/a/invoice\u202Efdp.exe\u200B', '/x/\u0007bell', '/' + 'a'.repeat(5000)]
+    const pending = gate.authorize(callOf('delete', 'delete', { paths }))
+    await settle()
+    const [first, second, third] = last().paths
+    expect(first).toBe('/a/invoice\\u{202E}fdp.exe\\u{200B}')
+    expect(second).toBe('/x/\\u{7}bell')
+    expect(third.length).toBeLessThanOrEqual(200)
+    expect(third).toContain('…')
+    gate.respond(last().id, 'allow')
+    await pending
+
+    const many = gate.authorize(
+      callOf('delete', 'delete', { paths: Array.from({ length: 80 }, (_, i) => `/d/${i}`) })
+    )
+    await settle()
+    expect(last().paths).toHaveLength(50)
+    expect(last().omitted).toBe(30)
+    gate.respond(last().id, 'allow')
+    await many
+  })
+
+  // covers: Test-1494
+  it('puts the chmod mode and the jobs a retry or cancel touches on the card', async () => {
+    const chmod = gate.authorize(callOf('chmod', 'write', { path: '/a', mode: '777' }))
+    await settle()
+    expect(last().mode).toBe('777')
+    gate.respond(last().id, 'allow')
+    await chmod
+
+    const job = { id: 'j1', server: 'me@a.lan:21', remotePath: '/pub/a.txt', sourcePath: undefined }
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: ['j1'] }),
+      deps: { transfers: { getAll: () => [job] } } as never
+    })
+    await settle()
+    expect(last().jobIds).toEqual(['j1'])
+    expect(last().paths).toEqual(['/pub/a.txt'])
+    expect(last().server).toBe('me@a.lan:21')
+    gate.respond(last().id, 'allow')
+    await retry
+  })
+
+  // covers: Test-1495
+  it('asks again for a higher rating than the one that was allowed for the session', async () => {
+    const upload = (risk: Risk): GateCall =>
+      callOf('upload', risk, { server: 'me@a.lan:21', remoteDir: '/d', localPaths: ['/l/a'] })
+    const first = gate.authorize(upload('upload'))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    await gate.authorize(upload('upload')) // 같은 등급은 묻지 않는다
+    expect(requests(events)).toHaveLength(1)
+    const over = gate.authorize(upload('overwrite'))
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await over.catch(() => undefined)
+  })
+
+  // covers: Test-1495
+  it('asks when only one of several folders is allowed and when a call has no folder', async () => {
+    const first = gate.authorize(callOf('rename', 'write', { from: '/d/proj/a', to: '/d/proj/b' }))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    for (const input of [{ from: '/d/proj/c', to: '/other/d' }, {}]) {
+      const pending = gate.authorize(callOf('rename', 'write', input))
+      await settle()
+      gate.respond(last().id, 'deny')
+      await pending.catch(() => undefined)
+    }
+    expect(requests(events)).toHaveLength(3)
+  })
+
+  // covers: Test-1495
+  it('runs a call that needs no card on the server it was pinned to, even if the last used connection changes while it is rated', async () => {
+    const [a, b] = ['me@a.lan:21', 'me@b.lan:21']
+    const deps = {
+      target: { last: a },
+      connections: { connectedKeys: () => [a, b], get: (key: string) => ({ key }) }
+    }
+    gate.setPreset('edit')
+    const input = await gate.authorize({
+      ...callOf('create_directory', 'write', { path: '/x' }),
+      pinKeys: ['server'],
+      deps: deps as never,
+      classify: async () => {
+        deps.target.last = b
+        return 'write'
+      }
+    })
+    expect(input.server).toBe(a)
+  })
+
+  // covers: Test-1495
+  it('does not trust a stored override that turns off questions for overwrite or delete', () => {
+    const store = memory()
+    store.set('agentOverrides', JSON.stringify({ delete: true, overwrite: true, write: true }))
+    expect(createApprovalGate(store).policy().overrides).toEqual({ write: true })
+  })
+})
+
 /** 내장 토큰 호출은 도구가 시작되기 전에 게이트를 거친다. */
 describe('the gate in the tool server', () => {
   let h: Harness
@@ -352,14 +630,47 @@ describe('the gate in the tool server', () => {
   // covers: Test-1410
   it('refuses to delete the home folder or the root with no card, even in auto', async () => {
     gate.setPreset('auto', { confirmed: true })
-    const client = await builtin({ allowedRoots: () => [] })
-    for (const paths of [[homedir()], ['/']]) {
+    // 허용 폴더가 있어도(현실의 설정) 홈과 루트는 허용 폴더 밖이라는 이유가 아니라 홈 규칙으로 거절된다
+    const client = await builtin({ allowedRoots: () => [path.join(homedir(), 'Documents')] })
+    for (const paths of [[homedir()], [path.dirname(homedir())], ['/']]) {
       const result = await call(client, 'local_delete', { paths })
       expect(result.isError).toBe(true)
     }
     const remote = await call(client, 'delete', { paths: ['/'] })
     expect(remote.isError).toBe(true)
     expect(requests(events)).toHaveLength(0)
+  })
+
+  // covers: Test-1492
+  it('resolves the destination of copy_between_servers like an external call when server is omitted', async () => {
+    const nas = connKey('nas.local', 21, 'me')
+    const backup = connKey('backup.local', 21, 'me')
+    h.connections.add(backup).addDir('/dest')
+    h.remote.addDir('/photos').addFile('/photos/a.jpg', 10)
+    gate.setPreset('edit') // 서버 간 복사는 업로드 등급이라 묻지 않고 실행된다
+    const client = await builtin()
+    for (const lastUsed of [undefined, nas, backup]) {
+      h.deps.target.last = lastUsed
+      h.hub.enqueueRelay.mockClear()
+      const result = await call(client, 'copy_between_servers', {
+        sourceServer: nas,
+        remotePaths: ['/photos'],
+        destDir: '/dest'
+      })
+      expect(result.isError).toBeFalsy()
+      expect(h.hub.enqueueRelay.mock.calls[0].slice(0, 2)).toEqual([nas, backup])
+    }
+  })
+
+  // covers: Test-1494
+  it('shows the resolved server on the card of connect', async () => {
+    const id = addServer(h.db, { host: 'files.example', port: 2121, user: 'ann' })
+    const client = await builtin()
+    const running = call(client, 'connect', { server: id })
+    for (let i = 0; i < 20 && requests(events).length === 0; i++) await settle()
+    expect(requests(events)[0].server).toBe('ann@files.example:2121')
+    await answerNext('deny')
+    await running
   })
 
   it('refuses to build a builtin server without a gate', async () => {

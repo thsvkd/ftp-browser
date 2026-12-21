@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto'
 import path from 'path'
 import type Database from 'better-sqlite3'
-import { AgentError, type AgentDeps } from './agentOps'
+import { connKey } from '@shared/connKey'
+import { AgentError, relayEnds, resolveServer, type AgentDeps } from './agentOps'
 import { peekSession } from './agentTarget'
 import type { Risk } from './riskPolicy'
 
@@ -13,6 +14,11 @@ const ORDER: readonly Risk[] = ['read', 'write', 'upload', 'overwrite', 'delete'
 const rank = (risk: Risk): number => ORDER.indexOf(risk)
 /** 프리셋이 묻지 않고 실행하는 단계는 이 순위보다 아래다. */
 const AUTO_BELOW: Record<Preset, number> = { all: 1, edit: 3, auto: 5 }
+/** 기다리는 카드가 이보다 많으면 새 호출은 묻지 않고 거절한다(승인 피로와 메모리) */
+const MAX_PENDING = 20
+/** 카드에 싣는 경로의 수와 길이 */
+const MAX_PATHS = 50
+const MAX_PATH_LENGTH = 200
 /** 한 번 더 확인해야 켜는 설정: 자동 프리셋, 덮어쓰기·삭제의 확인 끄기(B10) */
 const DANGEROUS: readonly Risk[] = ['overwrite', 'delete']
 
@@ -54,7 +60,12 @@ export interface ApprovalRequest {
   /** 호출이 실행될 서버(연결 키). 카드가 보이는 서버로만 실행된다(B11). */
   server?: string
   sourceServer?: string
+  /** 카드에 보일 경로: 제어·방향 바꿈·폭 없는 문자는 이스케이프하고 긴 경로는 가운데를 줄였다 */
   paths: string[]
+  /** `paths`가 상한을 넘어 싣지 못한 경로의 수 */
+  omitted?: number
+  /** `chmod`의 권한 값 */
+  mode?: string
   jobIds?: string[]
   /** 삭제는 휴지통이 없어 되돌릴 수 없다 */
   irreversible: boolean
@@ -64,7 +75,7 @@ export interface ApprovalRequest {
 
 export type GateEvent =
   | { type: 'request'; request: ApprovalRequest }
-  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' }
+  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' | 'disconnected' }
 
 /** 게이트가 검사할 호출 하나 */
 export interface GateCall {
@@ -75,12 +86,18 @@ export interface GateCall {
   deps: AgentDeps
   /** 지금 이 입력의 위험도. 승인 뒤 실행 직전에도 다시 부른다(B11). */
   classify(input: Record<string, unknown>): Promise<Risk>
+  /** 서버 간 복사: `server`가 없으면 `relayEnds`와 같은 규칙으로 받는 쪽을 구해 묶는다 */
+  pinRelay?: boolean
   /** 사용자가 이 호출을 중지하면 풀린다 */
   stopped?: Promise<void>
+  /** 에이전트 쪽이 요청을 취소하거나 연결을 끊으면 abort된다 */
+  signal?: AbortSignal
 }
 
 interface Grant {
   server: string
+  /** 서버 간 복사만: 보내는 쪽 */
+  source?: string
   dir: string
   tool: string
   risk: Risk
@@ -119,12 +136,34 @@ const under = (mod: typeof path, prefix: string, p: string): boolean => {
   return rel === '' || (!rel.startsWith('..') && !mod.isAbsolute(rel))
 }
 
-/** 모두를 품는 가장 깊은 폴더 */
-function commonDir(mod: typeof path, dirs: string[]): string {
-  let dir = dirs[0]
-  while (!dirs.every((d) => under(mod, dir, d))) dir = mod.dirname(dir)
-  return dir
+/**
+ * 세션 허용이 가리킬 폴더. 호출이 폴더 하나만 건드리고 그 폴더가 루트가 아닐 때만 있다. 여러 폴더를 가로지르는
+ * 호출이나 루트 안의 작업은 공통 조상으로 넓어져 서버 전체를 허용하게 되므로 세션 허용을 주지 않는다.
+ */
+function sessionDir(
+  tool: string,
+  input: Record<string, unknown>,
+  mod: typeof path
+): string | undefined {
+  const dirs = [...new Set(affectedDirs(tool, input, mod))]
+  return dirs.length === 1 && mod.dirname(dirs[0]) !== dirs[0] ? dirs[0] : undefined
 }
+
+/* eslint-disable no-control-regex */
+const UNSAFE =
+  /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g
+/* eslint-enable no-control-regex */
+
+/** 카드에 보일 경로: 눈속임이 되는 문자를 이스케이프하고 긴 경로는 가운데를 줄인다 */
+function show(p: string): string {
+  const safe = p.replace(UNSAFE, (c) => `\\u{${c.codePointAt(0)!.toString(16).toUpperCase()}}`)
+  return safe.length > MAX_PATH_LENGTH
+    ? `${safe.slice(0, MAX_PATH_LENGTH / 2)}…${safe.slice(1 - MAX_PATH_LENGTH / 2)}`
+    : safe
+}
+
+const sourceOf = (input: Record<string, unknown>): string | undefined =>
+  typeof input.sourceServer === 'string' ? input.sourceServer : undefined
 
 const stoppedError = (): AgentError =>
   new AgentError('STOPPED_BY_USER', 'The user stopped you in FTP Browser.')
@@ -135,9 +174,11 @@ export interface ApprovalGate {
   /** `auto`가 null이면 재정의를 지우고 프리셋을 따른다 */
   setOverride(risk: Risk, auto: boolean | null, options?: { confirmed?: boolean }): void
   subscribe(listener: (event: GateEvent) => void): () => void
-  /** 카드의 응답. 이미 닫힌 카드면 false */
-  respond(id: string, answer: Answer): boolean
+  /** 카드의 응답. 허용 두 값 말고는 모두 거부로 본다. 이미 닫힌 카드면 false */
+  respond(id: string, answer: unknown): boolean
   pendingCount(): number
+  /** 기다리는 카드들. 창을 다시 불러온 뒤에 카드를 복원하는 데 쓴다 */
+  pending(): ApprovalRequest[]
   /** 에이전트가 끝나면 기다리던 카드를 모두 닫는다 */
   cancelAll(): void
   /** 그 연결이 끊기면 그 서버의 세션 허용을 지운다(B12) */
@@ -154,11 +195,20 @@ export interface ApprovalGate {
  * 위험도에 따라 승인 요청을 내고 사용자의 응답이 올 때까지 호출을 기다리게 한다. 요청과 응답은 이 객체의 API로만
  * 오가며, 창과 연결하는 것은 4단계다.
  */
-export function createApprovalGate(store: SettingsStore = memoryStore()): ApprovalGate {
+export function createApprovalGate(
+  store: SettingsStore = memoryStore(),
+  options: { localPath?: typeof path } = {}
+): ApprovalGate {
+  /** 다운로드의 영향 폴더와 로컬 도구의 경로는 이 컴퓨터의 경로, 나머지는 원격 경로다 */
+  const pathModule = (tool: string): typeof path =>
+    tool.startsWith('local_') || tool === 'download' ? (options.localPath ?? path) : path.posix
   let preset: Preset = store.get('agentPreset') === 'edit' ? 'edit' : 'all'
   let overrides = loadOverrides(store.get('agentOverrides'))
   const grants: Grant[] = []
-  const pending = new Map<string, (answer: Answer | 'stopped') => void>()
+  type Closing = Answer | 'stopped' | 'disconnected'
+  const pending = new Map<string, { request: ApprovalRequest; finish: (answer: Closing) => void }>()
+  /** `cancelAll`이 불릴 때마다 오른다: 그 전에 시작한 호출은 재분류 중이었어도 끝난다 */
+  let generation = 0
   const listeners = new Set<(event: GateEvent) => void>()
   const emit = (event: GateEvent): void => listeners.forEach((listener) => listener(event))
 
@@ -187,40 +237,156 @@ export function createApprovalGate(store: SettingsStore = memoryStore()): Approv
       (g) =>
         g.tool === call.tool &&
         g.server === server &&
+        g.source === sourceOf(call.input) &&
         rank(risk) <= rank(g.risk) &&
         dirs.length > 0 &&
         dirs.every((dir) => under(mod, g.dir, dir))
     )
   }
 
-  function ask(call: GateCall, risk: Risk, halt?: Promise<never>): Promise<Answer> {
-    const id = randomUUID()
+  function serverOf(call: GateCall): string | undefined {
+    const { server } = call.input
+    // 저장 서버를 고르는 connect는 카드에 연결 키(사용자@호스트:포트)를 보인다
+    if (call.tool === 'connect' && (typeof server === 'number' || typeof server === 'string')) {
+      try {
+        const saved = resolveServer(call.deps.db, server)
+        return connKey(saved.host, saved.port, saved.username)
+      } catch {
+        return String(server)
+      }
+    }
+    return typeof server === 'string' ? server : undefined
+  }
+
+  /** 재시도·취소 카드가 가리킬 작업들 */
+  function jobsOf(call: GateCall, ids: string[]): Array<{ server?: string; path: string }> {
+    try {
+      return call.deps.transfers
+        .getAll()
+        .filter((job) => ids.includes(job.id))
+        .map((job) => ({
+          server: job.server,
+          path: job.sourcePath ? `${job.sourcePath} → ${job.remotePath}` : job.remotePath
+        }))
+    } catch {
+      return []
+    }
+  }
+
+  function requestOf(call: GateCall, risk: Risk): ApprovalRequest {
     const { input } = call
     const jobIds = strings(input.ids)
-    const request: ApprovalRequest = {
-      id,
+    const jobs = jobIds.length > 0 ? jobsOf(call, jobIds) : []
+    const all = [...PATH_KEYS.flatMap((key) => strings(input[key])), ...jobs.map((j) => j.path)]
+    const server = serverOf(call) ?? jobs[0]?.server
+    const mode =
+      typeof input.mode === 'string' || typeof input.mode === 'number'
+        ? String(input.mode)
+        : undefined
+    return {
+      id: randomUUID(),
       tool: call.tool,
       risk,
       scope: scopeOf(call.tool),
-      ...(typeof input.server === 'string' ? { server: input.server } : {}),
+      ...(server !== undefined ? { server } : {}),
       ...(typeof input.sourceServer === 'string' ? { sourceServer: input.sourceServer } : {}),
-      paths: PATH_KEYS.flatMap((key) => strings(input[key])),
+      paths: all.slice(0, MAX_PATHS).map(show),
+      ...(all.length > MAX_PATHS ? { omitted: all.length - MAX_PATHS } : {}),
+      ...(mode !== undefined ? { mode } : {}),
       ...(jobIds.length > 0 ? { jobIds } : {}),
       irreversible: risk === 'delete',
       canAllowSession:
-        risk !== 'delete' && affectedDirs(call.tool, input, pathModule(call.tool)).length > 0
+        risk !== 'delete' && sessionDir(call.tool, input, pathModule(call.tool)) !== undefined
     }
+  }
+
+  function ask(call: GateCall, risk: Risk, halt?: Promise<never>): Promise<Answer> {
+    if (pending.size >= MAX_PENDING) {
+      throw new AgentError(
+        'TOO_MANY_PENDING',
+        'Too many actions are waiting for the user to approve. Wait until the user answers them.'
+      )
+    }
+    const request = requestOf(call, risk)
+    const { id } = request
     return new Promise<Answer>((resolve, reject) => {
-      const finish = (answer: Answer | 'stopped'): void => {
+      const finish = (answer: Closing): void => {
         if (!pending.delete(id)) return
-        emit({ type: 'closed', id, reason: answer === 'stopped' ? 'stopped' : 'answered' })
-        if (answer === 'stopped') reject(stoppedError())
-        else resolve(answer)
+        try {
+          emit({
+            type: 'closed',
+            id,
+            reason: answer === 'stopped' || answer === 'disconnected' ? answer : 'answered'
+          })
+        } finally {
+          if (answer === 'stopped') reject(stoppedError())
+          else if (answer === 'disconnected')
+            reject(
+              new AgentError('NOT_CONNECTED', 'The connection closed while waiting for approval.')
+            )
+          else resolve(answer)
+        }
       }
-      pending.set(id, finish)
+      pending.set(id, { request, finish })
       halt?.catch(() => finish('stopped'))
-      emit({ type: 'request', request })
+      try {
+        emit({ type: 'request', request })
+      } catch (err) {
+        // 카드를 보여 주지 못했다: 기다리게 두지 않고 호출을 실패시킨다
+        pending.delete(id)
+        reject(err)
+      }
     })
+  }
+
+  async function decide(call: GateCall, gen: number): Promise<Record<string, unknown>> {
+    if (call.tool === 'delete' && strings(call.input.paths).includes('/')) {
+      throw new AgentError('INVALID_PATH', 'Refusing to delete the root folder.')
+    }
+    const halt =
+      call.stopped || call.signal
+        ? new Promise<never>((_, reject) => {
+            void call.stopped?.then(() => reject(stoppedError()))
+            if (call.signal?.aborted) reject(stoppedError())
+            call.signal?.addEventListener('abort', () => reject(stoppedError()), { once: true })
+          })
+        : undefined
+    halt?.catch(() => undefined)
+    const race = <T>(work: Promise<T>): Promise<T> => (halt ? Promise.race([work, halt]) : work)
+    const cancelled = (): boolean => gen !== generation || call.signal?.aborted === true
+
+    const input = { ...call.input }
+    if (call.pinRelay) {
+      const { src, dst } = relayEnds(
+        call.deps,
+        input.sourceServer as string | number,
+        input.server as string | number | undefined,
+        false
+      )
+      input.sourceServer = src.key
+      input.server = dst.key
+    } else {
+      for (const key of call.pinKeys ?? [])
+        input[key] = peekSession(call.deps, input[key] as string).key
+    }
+    const pinned = { ...call, input }
+    const server = typeof input.server === 'string' ? input.server : 'local'
+
+    let approved: Risk | undefined
+    for (;;) {
+      const risk = await race(call.classify(input))
+      if (cancelled()) throw stoppedError()
+      if (approved !== undefined && rank(risk) <= rank(approved)) return input
+      if (autoRuns(risk) || granted(pinned, risk, server)) return input
+      const answer = await ask(pinned, risk, halt)
+      if (answer !== 'allow' && answer !== 'allow-session')
+        throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
+      approved = risk
+      const dir = sessionDir(call.tool, input, pathModule(call.tool))
+      if (answer === 'allow-session' && risk !== 'delete' && dir !== undefined) {
+        grants.push({ server, source: sourceOf(input), dir, tool: call.tool, risk })
+      }
+    }
   }
 
   return {
@@ -247,21 +413,27 @@ export function createApprovalGate(store: SettingsStore = memoryStore()): Approv
     },
 
     /** 카드의 응답. 이미 닫힌 카드면 false */
-    respond(id: string, answer: Answer): boolean {
-      const finish = pending.get(id)
-      finish?.(answer)
-      return finish !== undefined
+    respond(id: string, answer: unknown): boolean {
+      const entry = pending.get(id)
+      // 허용 두 값 말고는(오타, 빈 값, 창이 닫힌 응답) 거부다
+      entry?.finish(answer === 'allow' || answer === 'allow-session' ? answer : 'deny')
+      return entry !== undefined
     },
 
     pendingCount: (): number => pending.size,
 
+    pending: (): ApprovalRequest[] => [...pending.values()].map((entry) => entry.request),
+
     /** 에이전트가 끝나면 기다리던 카드를 모두 닫는다 */
     cancelAll(): void {
-      for (const finish of [...pending.values()]) finish('stopped')
+      generation++
+      for (const { finish } of [...pending.values()]) finish('stopped')
     },
 
-    /** 그 연결이 끊기면 그 서버의 세션 허용을 지운다(B12) */
+    /** 그 연결이 끊기면 그 서버의 세션 허용을 지우고 그 서버를 기다리는 카드를 닫는다(B12) */
     dropServer(server: string): void {
+      for (const { request, finish } of [...pending.values()])
+        if (request.server === server || request.sourceServer === server) finish('disconnected')
       for (let i = grants.length - 1; i >= 0; i--)
         if (grants[i].server === server) grants.splice(i, 1)
     },
@@ -271,43 +443,12 @@ export function createApprovalGate(store: SettingsStore = memoryStore()): Approv
      * 카드가 보인 서버에서 실행된다, B11), 거부·중지면 던진다.
      */
     async authorize(call: GateCall): Promise<Record<string, unknown>> {
-      if (call.tool === 'delete' && strings(call.input.paths).includes('/')) {
-        throw new AgentError('INVALID_PATH', 'Refusing to delete the root folder.')
-      }
-      const halt = call.stopped
-        ? new Promise<never>((_, reject) => void call.stopped!.then(() => reject(stoppedError())))
-        : undefined
-      halt?.catch(() => undefined)
-      const race = <T>(work: Promise<T>): Promise<T> => (halt ? Promise.race([work, halt]) : work)
-
-      const input = { ...call.input }
-      for (const key of call.pinKeys ?? [])
-        input[key] = peekSession(call.deps, input[key] as string).key
-      const pinned = { ...call, input }
-      const server = typeof input.server === 'string' ? input.server : 'local'
-
-      let approved: Risk | undefined
-      for (;;) {
-        const risk = await race(call.classify(input))
-        if (approved !== undefined && rank(risk) <= rank(approved)) return input
-        if (autoRuns(risk) || granted(pinned, risk, server)) return input
-        const answer = await ask(pinned, risk, halt)
-        if (answer === 'deny')
-          throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
-        approved = risk
-        const mod = pathModule(call.tool)
-        const dirs = affectedDirs(call.tool, input, mod)
-        if (answer === 'allow-session' && risk !== 'delete' && dirs.length > 0) {
-          grants.push({ server, dir: commonDir(mod, dirs), tool: call.tool, risk })
-        }
-      }
+      const input = await decide(call, generation)
+      // 에이전트가 이미 호출을 취소했다면 도구를 시작하지 않는다
+      if (call.signal?.aborted) throw stoppedError()
+      return input
     }
   }
-}
-
-/** 다운로드의 영향 폴더와 로컬 도구의 경로는 이 컴퓨터의 경로, 나머지는 원격 경로다 */
-function pathModule(tool: string): typeof path {
-  return tool.startsWith('local_') || tool === 'download' ? path : path.posix
 }
 
 function memoryStore(): SettingsStore {
@@ -320,7 +461,11 @@ function loadOverrides(raw: string | undefined): Policy['overrides'] {
     const parsed = JSON.parse(raw ?? '{}') as Record<string, unknown>
     return Object.fromEntries(
       Object.entries(parsed).filter(
-        ([risk, auto]) => ORDER.includes(risk as Risk) && typeof auto === 'boolean'
+        ([risk, auto]) =>
+          ORDER.includes(risk as Risk) &&
+          typeof auto === 'boolean' &&
+          // 저장값을 믿지 않는다: 확인을 끈 덮어쓰기·삭제는 저장하지 않으므로 읽을 때도 버린다
+          !(auto && DANGEROUS.includes(risk as Risk))
       )
     )
   } catch {

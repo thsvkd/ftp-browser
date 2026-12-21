@@ -145,6 +145,7 @@ const NEXT: Record<string, string> = {
   BUSY: 'Wait for the running jobs with wait_for_jobs (the user can cancel them in the app).',
   AMBIGUOUS: 'Pass server with one of the user@host:port keys listed.',
   STOPPED_BY_USER: 'Do not retry; tell the user and wait for instructions.',
+  TOO_MANY_PENDING: 'Wait until the user has answered the waiting actions, then try again.',
   DENIED_BY_USER:
     'Do not retry the same action; tell the user it was declined and ask what to do instead.',
   NEEDS_CONFIRMATION: 'Ask the user to confirm this setting in the app.',
@@ -910,7 +911,7 @@ export async function classifyToolCall(
 
 /** 연결을 고르는 입력(`server`, `sourceServer`). `connect`의 `server`는 저장 서버라 묶지 않는다. */
 const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
-  def.name === 'connect'
+  def.name === 'connect' || def.name === 'copy_between_servers'
     ? []
     : ['server', 'sourceServer'].filter((key) => Object.hasOwn(def.input.shape, key))
 
@@ -948,6 +949,13 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
         try {
           call = deps.activity?.begin(def.name, input, client)
           const callDeps = call ? { ...deps, track: call.track, stopped: call.isStopped } : deps
+          // 에이전트의 취소 알림(`mcpReq.signal`)이나 HTTP 연결 끊김(`http.req.signal`) 중 먼저 오는 것.
+          // `AbortSignal.any`는 합친 신호를 약하게만 잡으므로 직접 잇는다.
+          const cancelled = new AbortController()
+          for (const source of [ctx.mcpReq.signal, ctx.http?.req?.signal]) {
+            if (source?.aborted) cancelled.abort()
+            else source?.addEventListener('abort', () => cancelled.abort(), { once: true })
+          }
           // 내장 에이전트의 호출은 승인이 날 때까지 도구를 시작하지 않는다. 승인된 입력은 서버를 묶은 것이다.
           const run = (async () =>
             def.run(
@@ -956,8 +964,10 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
                     tool: def.name,
                     input,
                     pinKeys: pinKeysOf(def),
+                    pinRelay: def.name === 'copy_between_servers',
                     deps,
                     classify: (pinned) => classifyToolCall(def.name, pinned, deps),
+                    signal: cancelled.signal,
                     stopped: call?.stopped
                   })
                 : input,
