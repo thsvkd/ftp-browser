@@ -15,6 +15,7 @@ import * as local from './localOps'
 import { localGuard, skippingFs, type LocalGuard } from './localPolicy'
 import { classifyCall, riskOfTool, type Risk, type StaticRisk } from './riskPolicy'
 import type { UiContextStore } from './uiContext'
+import type { ApprovalGate } from './approvalGate'
 import type { JobTracker } from './jobTracker'
 
 export interface PreviewRequest {
@@ -49,6 +50,8 @@ export interface McpToolDeps extends ops.AgentDeps {
   track?(ids: string[]): void
   /** 도구를 부르는 쪽. `builtin`(앱 안 에이전트)만 `get_ui_context`를 본다. 기본은 외부 에이전트다. */
   audience?: 'builtin' | 'external'
+  /** 내장 에이전트 호출이 시작 전에 거치는 확인 게이트(B7). `audience`가 `builtin`이면 필수다. */
+  gate?: ApprovalGate
   /** `local_read_text_file`이 읽지 않는 폴더(앱 데이터 폴더: 접속 토큰이 있다). 홈 아래 민감한 곳은 늘 거절한다. */
   protectedPaths?: string[]
   /**
@@ -107,6 +110,13 @@ const INSTRUCTIONS =
   'STOPPED_BY_USER error means stop, do not retry, and ask the user. ' +
   UNTRUSTED
 
+/** 내장 에이전트에게는 승인을 기다릴 수 있다고 알린다(B7). 나머지는 외부와 같다. */
+const BUILTIN_INSTRUCTIONS = INSTRUCTIONS.replace(
+  'FTP Browser runs every call without asking the user, so do what',
+  'FTP Browser may ask the user to approve a call and wait for the answer; if the user declines ' +
+    '(DENIED_BY_USER) do not retry, and ask what to do instead. Do what'
+)
+
 // --- 결과와 오류 ---
 
 /** 원격 이름이나 서버 문구가 섞인 메시지가 안내 문장에 줄을 끼워 넣지 못하게 제어문자를 공백으로 바꾼다. */
@@ -135,6 +145,9 @@ const NEXT: Record<string, string> = {
   BUSY: 'Wait for the running jobs with wait_for_jobs (the user can cancel them in the app).',
   AMBIGUOUS: 'Pass server with one of the user@host:port keys listed.',
   STOPPED_BY_USER: 'Do not retry; tell the user and wait for instructions.',
+  DENIED_BY_USER:
+    'Do not retry the same action; tell the user it was declined and ask what to do instead.',
+  NEEDS_CONFIRMATION: 'Ask the user to confirm this setting in the app.',
   FORBIDDEN:
     'Do not try another way around it; tell the user and ask them to do it in the file manager.',
   TOO_LARGE:
@@ -895,11 +908,20 @@ export async function classifyToolCall(
   )
 }
 
+/** 연결을 고르는 입력(`server`, `sourceServer`). `connect`의 `server`는 저장 서버라 묶지 않는다. */
+const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
+  def.name === 'connect'
+    ? []
+    : ['server', 'sourceServer'].filter((key) => Object.hasOwn(def.input.shape, key))
+
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */
 export function createMcpToolServer(deps: McpToolDeps): McpServer {
+  // 외부 에이전트 호출은 게이트를 거치지 않는다(B13). 게이트 없는 내장 서버는 모든 호출을 묻지 않고 실행하게 되므로 만들지 않는다.
+  const gate = deps.audience === 'builtin' ? deps.gate : undefined
+  if (deps.audience === 'builtin' && !gate) throw new Error('A builtin tool server needs a gate.')
   const server = new McpServer(
     { name: 'ftp-browser', version: deps.version },
-    { instructions: INSTRUCTIONS }
+    { instructions: deps.audience === 'builtin' ? BUILTIN_INSTRUCTIONS : INSTRUCTIONS }
   )
   for (const def of TOOLS) {
     if (def.builtinOnly && deps.audience !== 'builtin') continue
@@ -925,10 +947,22 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
         let call: ActivityCall | undefined
         try {
           call = deps.activity?.begin(def.name, input, client)
-          const run = def.run(
-            input,
-            call ? { ...deps, track: call.track, stopped: call.isStopped } : deps
-          )
+          const callDeps = call ? { ...deps, track: call.track, stopped: call.isStopped } : deps
+          // 내장 에이전트의 호출은 승인이 날 때까지 도구를 시작하지 않는다. 승인된 입력은 서버를 묶은 것이다.
+          const run = (async () =>
+            def.run(
+              gate
+                ? await gate.authorize({
+                    tool: def.name,
+                    input,
+                    pinKeys: pinKeysOf(def),
+                    deps,
+                    classify: (pinned) => classifyToolCall(def.name, pinned, deps),
+                    stopped: call?.stopped
+                  })
+                : input,
+              callDeps
+            ))()
           // 사용자가 중지하면 밑의 작업을 기다리지 않고 끝낸다(A5). run의 늦은 실패는 race가 받는다.
           const stopped = call?.stopped.then(() =>
             codedError(

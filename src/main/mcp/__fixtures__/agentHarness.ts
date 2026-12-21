@@ -28,6 +28,7 @@ import { createPasswordVault } from '../../db/passwordVault'
 import { FakeCipher } from '../../db/__fixtures__/fakeCipher'
 import type { DeleteProgressCallback } from '../../ftp/FtpFileOperations'
 import { createJobTracker } from '../jobTracker'
+import { createApprovalGate } from '../approvalGate'
 import { createMcpToolServer, type McpToolDeps } from '../mcpTools'
 
 /** servers.test.ts와 같은 실제 스키마(마이그레이션 + initDatabase가 덧붙이는 테이블). */
@@ -394,6 +395,11 @@ export function createHarness(overrides: Partial<McpToolDeps> = {}): Harness {
     jobs: createJobTracker(hub, operations),
     platform: 'linux',
     ...overrides
+  }
+  // 내장 도구 서버는 게이트가 있어야 만들어진다: 따로 정하지 않은 시험은 모두 허용하는 게이트를 쓴다
+  if (deps.audience === 'builtin' && !deps.gate) {
+    deps.gate = createApprovalGate()
+    deps.gate.setPreset('auto', { confirmed: true })
   }
   return { deps, db, remote, queue, connections, hub, operations, sessions }
 }

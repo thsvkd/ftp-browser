@@ -1,0 +1,329 @@
+import { randomUUID } from 'crypto'
+import path from 'path'
+import type Database from 'better-sqlite3'
+import { AgentError, type AgentDeps } from './agentOps'
+import { peekSession } from './agentTarget'
+import type { Risk } from './riskPolicy'
+
+/** 승인 모드(builtin-agent B9). `auto`는 메모리에만 두고 앱을 다시 켜면 `all`로 돌아간다(B10). */
+export type Preset = 'all' | 'edit' | 'auto'
+export type Answer = 'allow' | 'deny' | 'allow-session'
+
+const ORDER: readonly Risk[] = ['read', 'write', 'upload', 'overwrite', 'delete']
+const rank = (risk: Risk): number => ORDER.indexOf(risk)
+/** 프리셋이 묻지 않고 실행하는 단계는 이 순위보다 아래다. */
+const AUTO_BELOW: Record<Preset, number> = { all: 1, edit: 3, auto: 5 }
+/** 한 번 더 확인해야 켜는 설정: 자동 프리셋, 덮어쓰기·삭제의 확인 끄기(B10) */
+const DANGEROUS: readonly Risk[] = ['overwrite', 'delete']
+
+export interface SettingsStore {
+  get(key: string): string | undefined
+  set(key: string, value: string): void
+}
+
+/** 앱의 SQLite `settings` 표(McpService와 같은 표) */
+export function dbSettings(db: Database.Database): SettingsStore {
+  return {
+    get: (key) =>
+      (
+        db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+          | { value: string }
+          | undefined
+      )?.value,
+    set: (key, value) =>
+      void db
+        .prepare(
+          'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        )
+        .run(key, value)
+  }
+}
+
+export interface Policy {
+  preset: Preset
+  /** 단계별 재정의: true는 묻지 않고, false는 늘 묻는다. 없으면 프리셋을 따른다. */
+  overrides: Partial<Record<Risk, boolean>>
+}
+
+/** 승인 카드가 보일 내용(B11). UI는 4단계다. */
+export interface ApprovalRequest {
+  id: string
+  tool: string
+  risk: Risk
+  scope: 'local' | 'remote' | 'both'
+  /** 호출이 실행될 서버(연결 키). 카드가 보이는 서버로만 실행된다(B11). */
+  server?: string
+  sourceServer?: string
+  paths: string[]
+  jobIds?: string[]
+  /** 삭제는 휴지통이 없어 되돌릴 수 없다 */
+  irreversible: boolean
+  /** 삭제에는 "이 세션 동안 허용"이 없다(B12) */
+  canAllowSession: boolean
+}
+
+export type GateEvent =
+  | { type: 'request'; request: ApprovalRequest }
+  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' }
+
+/** 게이트가 검사할 호출 하나 */
+export interface GateCall {
+  tool: string
+  input: Record<string, unknown>
+  /** 연결 인자를 묶어 둘 서버 키 이름(`server`, `sourceServer`). 없으면 묶지 않는다. */
+  pinKeys?: string[]
+  deps: AgentDeps
+  /** 지금 이 입력의 위험도. 승인 뒤 실행 직전에도 다시 부른다(B11). */
+  classify(input: Record<string, unknown>): Promise<Risk>
+  /** 사용자가 이 호출을 중지하면 풀린다 */
+  stopped?: Promise<void>
+}
+
+interface Grant {
+  server: string
+  dir: string
+  tool: string
+  risk: Risk
+}
+
+const PATH_KEYS = [
+  'path',
+  'from',
+  'to',
+  'paths',
+  'remotePaths',
+  'remoteDir',
+  'destDir',
+  'localPaths',
+  'localDir'
+]
+
+const strings = (value: unknown): string[] =>
+  [value].flat().filter((v): v is string => typeof v === 'string')
+
+function scopeOf(tool: string): ApprovalRequest['scope'] {
+  if (tool.startsWith('local_')) return 'local'
+  return tool === 'upload' || tool === 'download' ? 'both' : 'remote'
+}
+
+/** 호출이 바꾸는 폴더들. 세션 허용이 이 안에 있는 호출에만 적용된다. */
+function affectedDirs(tool: string, input: Record<string, unknown>, mod: typeof path): string[] {
+  if (tool === 'upload') return strings(input.remoteDir)
+  if (tool === 'download') return strings(input.localDir)
+  if (tool === 'copy_between_servers') return strings(input.destDir)
+  return PATH_KEYS.flatMap((key) => strings(input[key])).map((p) => mod.dirname(p))
+}
+
+const under = (mod: typeof path, prefix: string, p: string): boolean => {
+  const rel = mod.relative(prefix, p)
+  return rel === '' || (!rel.startsWith('..') && !mod.isAbsolute(rel))
+}
+
+/** 모두를 품는 가장 깊은 폴더 */
+function commonDir(mod: typeof path, dirs: string[]): string {
+  let dir = dirs[0]
+  while (!dirs.every((d) => under(mod, dir, d))) dir = mod.dirname(dir)
+  return dir
+}
+
+const stoppedError = (): AgentError =>
+  new AgentError('STOPPED_BY_USER', 'The user stopped you in FTP Browser.')
+
+export interface ApprovalGate {
+  policy(): Policy
+  setPreset(next: Preset, options?: { confirmed?: boolean }): void
+  /** `auto`가 null이면 재정의를 지우고 프리셋을 따른다 */
+  setOverride(risk: Risk, auto: boolean | null, options?: { confirmed?: boolean }): void
+  subscribe(listener: (event: GateEvent) => void): () => void
+  /** 카드의 응답. 이미 닫힌 카드면 false */
+  respond(id: string, answer: Answer): boolean
+  pendingCount(): number
+  /** 에이전트가 끝나면 기다리던 카드를 모두 닫는다 */
+  cancelAll(): void
+  /** 그 연결이 끊기면 그 서버의 세션 허용을 지운다(B12) */
+  dropServer(server: string): void
+  /**
+   * 도구를 시작해도 되는지 정한다. 허용되면 서버를 묶은 입력을 돌려주고(승인 뒤 마지막 사용 연결이 바뀌어도
+   * 카드가 보인 서버에서 실행된다, B11), 거부·중지면 던진다.
+   */
+  authorize(call: GateCall): Promise<Record<string, unknown>>
+}
+
+/**
+ * 내장 에이전트 호출의 확인 게이트(builtin-agent B7~B12). 외부 에이전트 호출은 이것을 거치지 않는다(B13).
+ * 위험도에 따라 승인 요청을 내고 사용자의 응답이 올 때까지 호출을 기다리게 한다. 요청과 응답은 이 객체의 API로만
+ * 오가며, 창과 연결하는 것은 4단계다.
+ */
+export function createApprovalGate(store: SettingsStore = memoryStore()): ApprovalGate {
+  let preset: Preset = store.get('agentPreset') === 'edit' ? 'edit' : 'all'
+  let overrides = loadOverrides(store.get('agentOverrides'))
+  const grants: Grant[] = []
+  const pending = new Map<string, (answer: Answer | 'stopped') => void>()
+  const listeners = new Set<(event: GateEvent) => void>()
+  const emit = (event: GateEvent): void => listeners.forEach((listener) => listener(event))
+
+  const autoRuns = (risk: Risk): boolean => overrides[risk] ?? rank(risk) < AUTO_BELOW[preset]
+
+  function save(): void {
+    store.set('agentPreset', preset === 'auto' ? 'all' : preset)
+    // 확인을 끈 덮어쓰기·삭제는 자동 프리셋처럼 이번 실행에서만 유지한다
+    const kept = Object.entries(overrides).filter(
+      ([risk, auto]) => !(auto && DANGEROUS.includes(risk as Risk))
+    )
+    store.set('agentOverrides', JSON.stringify(Object.fromEntries(kept)))
+  }
+
+  const needConfirmation = (confirmed?: boolean): void => {
+    if (!confirmed) {
+      throw new AgentError('NEEDS_CONFIRMATION', 'This setting needs a second confirmation.')
+    }
+  }
+
+  /** 이 호출이 이미 허용된 세션 허용에 드는가 */
+  function granted(call: GateCall, risk: Risk, server: string): boolean {
+    const mod = pathModule(call.tool)
+    const dirs = affectedDirs(call.tool, call.input, mod)
+    return grants.some(
+      (g) =>
+        g.tool === call.tool &&
+        g.server === server &&
+        rank(risk) <= rank(g.risk) &&
+        dirs.length > 0 &&
+        dirs.every((dir) => under(mod, g.dir, dir))
+    )
+  }
+
+  function ask(call: GateCall, risk: Risk, halt?: Promise<never>): Promise<Answer> {
+    const id = randomUUID()
+    const { input } = call
+    const jobIds = strings(input.ids)
+    const request: ApprovalRequest = {
+      id,
+      tool: call.tool,
+      risk,
+      scope: scopeOf(call.tool),
+      ...(typeof input.server === 'string' ? { server: input.server } : {}),
+      ...(typeof input.sourceServer === 'string' ? { sourceServer: input.sourceServer } : {}),
+      paths: PATH_KEYS.flatMap((key) => strings(input[key])),
+      ...(jobIds.length > 0 ? { jobIds } : {}),
+      irreversible: risk === 'delete',
+      canAllowSession:
+        risk !== 'delete' && affectedDirs(call.tool, input, pathModule(call.tool)).length > 0
+    }
+    return new Promise<Answer>((resolve, reject) => {
+      const finish = (answer: Answer | 'stopped'): void => {
+        if (!pending.delete(id)) return
+        emit({ type: 'closed', id, reason: answer === 'stopped' ? 'stopped' : 'answered' })
+        if (answer === 'stopped') reject(stoppedError())
+        else resolve(answer)
+      }
+      pending.set(id, finish)
+      halt?.catch(() => finish('stopped'))
+      emit({ type: 'request', request })
+    })
+  }
+
+  return {
+    policy: (): Policy => ({ preset, overrides: { ...overrides } }),
+
+    setPreset(next: Preset, options: { confirmed?: boolean } = {}): void {
+      if (next === 'auto') needConfirmation(options.confirmed)
+      preset = next
+      save()
+    },
+
+    /** `auto`가 null이면 재정의를 지우고 프리셋을 따른다 */
+    setOverride(risk: Risk, auto: boolean | null, options: { confirmed?: boolean } = {}): void {
+      if (auto && DANGEROUS.includes(risk)) needConfirmation(options.confirmed)
+      overrides = { ...overrides }
+      if (auto === null) delete overrides[risk]
+      else overrides[risk] = auto
+      save()
+    },
+
+    subscribe(listener: (event: GateEvent) => void): () => void {
+      listeners.add(listener)
+      return () => void listeners.delete(listener)
+    },
+
+    /** 카드의 응답. 이미 닫힌 카드면 false */
+    respond(id: string, answer: Answer): boolean {
+      const finish = pending.get(id)
+      finish?.(answer)
+      return finish !== undefined
+    },
+
+    pendingCount: (): number => pending.size,
+
+    /** 에이전트가 끝나면 기다리던 카드를 모두 닫는다 */
+    cancelAll(): void {
+      for (const finish of [...pending.values()]) finish('stopped')
+    },
+
+    /** 그 연결이 끊기면 그 서버의 세션 허용을 지운다(B12) */
+    dropServer(server: string): void {
+      for (let i = grants.length - 1; i >= 0; i--)
+        if (grants[i].server === server) grants.splice(i, 1)
+    },
+
+    /**
+     * 도구를 시작해도 되는지 정한다. 허용되면 서버를 묶은 입력을 돌려주고(승인 뒤 마지막 사용 연결이 바뀌어도
+     * 카드가 보인 서버에서 실행된다, B11), 거부·중지면 던진다.
+     */
+    async authorize(call: GateCall): Promise<Record<string, unknown>> {
+      if (call.tool === 'delete' && strings(call.input.paths).includes('/')) {
+        throw new AgentError('INVALID_PATH', 'Refusing to delete the root folder.')
+      }
+      const halt = call.stopped
+        ? new Promise<never>((_, reject) => void call.stopped!.then(() => reject(stoppedError())))
+        : undefined
+      halt?.catch(() => undefined)
+      const race = <T>(work: Promise<T>): Promise<T> => (halt ? Promise.race([work, halt]) : work)
+
+      const input = { ...call.input }
+      for (const key of call.pinKeys ?? [])
+        input[key] = peekSession(call.deps, input[key] as string).key
+      const pinned = { ...call, input }
+      const server = typeof input.server === 'string' ? input.server : 'local'
+
+      let approved: Risk | undefined
+      for (;;) {
+        const risk = await race(call.classify(input))
+        if (approved !== undefined && rank(risk) <= rank(approved)) return input
+        if (autoRuns(risk) || granted(pinned, risk, server)) return input
+        const answer = await ask(pinned, risk, halt)
+        if (answer === 'deny')
+          throw new AgentError('DENIED_BY_USER', 'The user declined this action in FTP Browser.')
+        approved = risk
+        const mod = pathModule(call.tool)
+        const dirs = affectedDirs(call.tool, input, mod)
+        if (answer === 'allow-session' && risk !== 'delete' && dirs.length > 0) {
+          grants.push({ server, dir: commonDir(mod, dirs), tool: call.tool, risk })
+        }
+      }
+    }
+  }
+}
+
+/** 다운로드의 영향 폴더와 로컬 도구의 경로는 이 컴퓨터의 경로, 나머지는 원격 경로다 */
+function pathModule(tool: string): typeof path {
+  return tool.startsWith('local_') || tool === 'download' ? path : path.posix
+}
+
+function memoryStore(): SettingsStore {
+  const data = new Map<string, string>()
+  return { get: (key) => data.get(key), set: (key, value) => void data.set(key, value) }
+}
+
+function loadOverrides(raw: string | undefined): Policy['overrides'] {
+  try {
+    const parsed = JSON.parse(raw ?? '{}') as Record<string, unknown>
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        ([risk, auto]) => ORDER.includes(risk as Risk) && typeof auto === 'boolean'
+      )
+    )
+  } catch {
+    return {}
+  }
+}
