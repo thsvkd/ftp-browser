@@ -386,6 +386,12 @@ export const de = {
   'agent.approval.irreversible':
     'Es gibt keinen Papierkorb, deshalb lässt sich das nicht rückgängig machen.',
   'agent.approval.folderContents': 'Wird ein Ordner gelöscht, geht alles darin verloren.',
+  'agent.approval.fullPaths': 'Vollständige Pfade',
+  'agent.approval.kindFile': 'Datei · {{size}}',
+  'agent.approval.kindFolder_one': 'Ordner · {{items}} Element · {{size}}',
+  'agent.approval.kindFolder_other': 'Ordner · {{items}} Elemente · {{size}}',
+  'agent.approval.deleteTotal_one': '{{items}} Element insgesamt, {{size}}',
+  'agent.approval.deleteTotal_other': '{{items}} Elemente insgesamt, {{size}}',
   'agent.approval.deny': 'Ablehnen',
   'agent.approval.allow': 'Erlauben',
   'agent.approval.allowSession': 'Für diese Sitzung erlauben',

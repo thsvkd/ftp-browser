@@ -89,26 +89,172 @@ describe('approval card contents', () => {
     expect(within(upload).queryByText(en['agent.approval.contentSent'])).toBeNull()
   })
 
-  it('compares the size and modified time of the file that exists with the one that replaces it', async () => {
-    // covers: Test-1426
-    vi.unstubAllGlobals()
-    api = stubAgentApi({
-      'ftp:list': {
-        path: '/photos',
-        entries: [{ name: 'a.jpg', type: 'file', size: 2048, modifiedAt: '2024-01-02T03:04:00Z' }]
-      },
-      'local:stat': [
-        { name: 'a.jpg', type: 'file', size: 4096, modifiedAt: '2025-05-06T07:08:00Z' }
-      ]
-    })
-    show(request({ id: 'o', tool: 'upload', risk: 'overwrite' }))
+  it('compares the size and modified time of the file that exists with the one that replaces it', () => {
+    // covers: Test-1426, Test-1618
+    show(
+      request({
+        id: 'o',
+        tool: 'upload',
+        risk: 'overwrite',
+        overwrites: [
+          {
+            name: 'a.jpg',
+            existing: { size: 2048, modifiedAt: '2024-01-02T03:04:00Z' },
+            incoming: { size: 4096, modifiedAt: '2025-05-06T07:08:00Z' }
+          },
+          { name: 'b.jpg', existing: { size: 1, modifiedAt: 'unknown' }, incoming: null }
+        ]
+      })
+    )
     const [card] = cards()
-    await waitFor(() => expect(within(card).getByText(/2 KB/)).toBeTruthy())
+    expect(within(card).getByText(/2 KB/)).toBeTruthy()
     expect(within(card).getByText(/4 KB/)).toBeTruthy()
-    expect(within(card).getByText(en['agent.approval.existing'], { exact: false })).toBeTruthy()
-    expect(within(card).getByText(en['agent.approval.incoming'], { exact: false })).toBeTruthy()
-    expect(api.calls('ftp:list')).toEqual([['me@nas:21', '/photos']])
-    expect(api.calls('local:stat')).toEqual([[['/Users/me/a.jpg']]])
+    expect(within(card).getAllByText(en['agent.approval.existing'], { exact: false })).toHaveLength(
+      2
+    )
+    expect(within(card).getAllByText(en['agent.approval.incoming'], { exact: false })).toHaveLength(
+      2
+    )
+    // 알 수 없는 값은 줄표로 보이고, 시각을 읽을 수 없으면 받은 글자를 그대로 보인다
+    expect(within(card).getByText(/unknown/)).toBeTruthy()
+    expect(within(card).getByText(/—/)).toBeTruthy()
+  })
+
+  it('reads the comparison from the card, not from the app, so shortened paths get it too', () => {
+    // covers: Test-1618
+    vi.unstubAllGlobals()
+    api = stubAgentApi({})
+    show(
+      request({
+        id: 'o',
+        tool: 'upload',
+        risk: 'overwrite',
+        paths: ['/photos', `/Users/me/${'long'.repeat(80)}…a.jpg`],
+        overwrites: [
+          {
+            name: 'a.jpg',
+            existing: { size: 2048, modifiedAt: '2024-01-02T03:04:00Z' },
+            incoming: { size: 4096, modifiedAt: '2025-05-06T07:08:00Z' }
+          }
+        ]
+      })
+    )
+    expect(within(cards()[0]).getByText(/2 KB/)).toBeTruthy()
+    expect(api.calls('ftp:list')).toEqual([])
+    expect(api.calls('local:stat')).toEqual([])
+  })
+
+  it('shows no comparison when the card carries none', () => {
+    // covers: Test-1618
+    show(request({ id: 'o', tool: 'upload', risk: 'overwrite' }))
+    expect(
+      within(cards()[0]).queryByText(en['agent.approval.existing'], { exact: false })
+    ).toBeNull()
+  })
+
+  it('says what each delete target is and how much a folder holds, with a total', () => {
+    // covers: Test-1617
+    show(
+      request({
+        id: 'd',
+        tool: 'delete',
+        risk: 'delete',
+        irreversible: true,
+        canAllowSession: false,
+        paths: ['/site', '/readme.txt', '/missing.txt'],
+        targets: [{ kind: 'folder', items: 3, size: 500 }, { kind: 'file', size: 2048 }, null]
+      })
+    )
+    const items = within(cards()[0]).getAllByRole('listitem')
+    expect(items[0].textContent).toBe('/siteFolder · 3 items · 500 B')
+    expect(items[1].textContent).toBe('/readme.txtFile · 2 KB')
+    expect(items[2].textContent).toBe('/missing.txt')
+    // 하나라도 읽지 못한 대상이 있으면 합계는 내지 않는다
+    expect(within(cards()[0]).queryByText(/in total/)).toBeNull()
+  })
+
+  it('totals the items and sizes when every target is known, and marks a lower bound with a plus', () => {
+    // covers: Test-1617
+    show(
+      request({
+        id: 'd',
+        tool: 'delete',
+        risk: 'delete',
+        irreversible: true,
+        canAllowSession: false,
+        paths: ['/a', '/b'],
+        targets: [
+          { kind: 'folder', items: 1000, size: 4096, more: true },
+          { kind: 'file', size: 1024 }
+        ]
+      })
+    )
+    const [card] = cards()
+    expect(within(card).getAllByRole('listitem')[0].textContent).toContain('Folder · 1,000+ items')
+    expect(within(card).getByText('1,002+ items in total, 5 KB+')).toBeTruthy()
+  })
+
+  it('warns about a folder losing what is inside only when a folder is among the targets', () => {
+    // covers: Test-1617
+    const base = {
+      tool: 'delete',
+      risk: 'delete',
+      irreversible: true,
+      canAllowSession: false
+    } as const
+    show(
+      request({ ...base, id: 'files', paths: ['/a'], targets: [{ kind: 'file', size: 1 }] }),
+      request({
+        ...base,
+        id: 'folder',
+        paths: ['/b'],
+        targets: [{ kind: 'folder', items: 0, size: 0 }]
+      }),
+      request({ ...base, id: 'unknown', paths: ['/c'] })
+    )
+    const [files, folder, unknown] = cards()
+    const warning = new RegExp(en['agent.approval.folderContents'])
+    expect(within(files).queryByText(warning)).toBeNull()
+    expect(within(files).getByText(new RegExp(en['agent.approval.irreversible']))).toBeTruthy()
+    expect(within(folder).getByText(warning)).toBeTruthy()
+    expect(within(unknown).getByText(warning)).toBeTruthy()
+  })
+
+  it('shows the full path on request, with tricky characters written out, and copies it', async () => {
+    // covers: Test-1619
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const long = `/${'d'.repeat(250)}/file.txt`
+    show(
+      request({
+        id: 'f',
+        tool: 'delete',
+        risk: 'delete',
+        paths: ['/a\\u{202E}b.txt', `${long.slice(0, 100)}…${long.slice(-99)}`],
+        fullPaths: ['/a\u202Eb.txt', long]
+      })
+    )
+    const [card] = cards()
+    expect(within(card).queryByText(long)).toBeNull()
+    const toggle = button(card, en['agent.approval.fullPaths'])
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    // 방향 바꿈 문자는 글자로 풀어 쓰고, 줄이지 않은 경로가 보인다
+    expect(within(card).getByText('/a\\u{202E}b.txt')).toBeTruthy()
+    expect(within(card).getByText(long)).toBeTruthy()
+    expect(card.textContent).not.toContain('\u202E')
+    fireEvent.click(toggle)
+    expect(within(card).queryByText(long)).toBeNull()
+
+    fireEvent.click(button(card, en['agent.approval.copy']))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`/a\\u{202E}b.txt\n${long}`))
+  })
+
+  it('has no full-path switch when nothing was shortened or escaped', () => {
+    // covers: Test-1619
+    show(request({ id: 'p', paths: ['/a', '/b'] }))
+    expect(screen.queryByRole('button', { name: en['agent.approval.fullPaths'] })).toBeNull()
   })
 
   it('folds a long list and shows all of it on request', () => {

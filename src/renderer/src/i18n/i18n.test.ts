@@ -145,9 +145,9 @@ describe('file category filter messages', () => {
 
 describe('built-in agent messages', () => {
   const agentKeys = Object.keys(en).filter((id) => id.startsWith('agent.'))
-  // 제품과 명령어 이름, 그리고 영어와 철자가 같은 단어(Agent, Server, Conversation)는 번역해도 같다.
+  // 제품과 명령어 이름, 그리고 영어와 철자가 같은 단어(Agent, Server, Conversation, 이탈리아어의 File)는 번역해도 같다.
   const SAME_AS_ENGLISH =
-    /^(agent\.provider\.|agent\.installHint\.|agent\.(unknownClient|title|reply|messages|approval\.server)$)/
+    /^(agent\.provider\.|agent\.installHint\.|agent\.(unknownClient|title|reply|messages|approval\.(server|kindFile))$)/
 
   it('has every agent.* key in every locale, with the same placeholders', () => {
     // covers: Test-1430

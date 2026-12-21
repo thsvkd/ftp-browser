@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Copy, Eye, Pencil, ShieldAlert, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { useLocale, useT, type MessageKey } from '@renderer/i18n'
-import { compareOverwrite, type FileFact, type OverwriteRow } from '@renderer/lib/agentOverwrite'
 import { cn, formatBytes } from '@renderer/lib/utils'
 import { btn } from '@renderer/components/server/styles'
 import { useAgentStore } from '@renderer/stores/useAgentStore'
-import type { ApprovalRequest } from '@shared/types/agent'
+import { escapeUnsafe } from '@shared/escapeUnsafe'
+import type { ApprovalRequest, DeleteTarget, FileFact } from '@shared/types/agent'
 
 const RISK_ICON = {
   read: Eye,
@@ -39,12 +39,46 @@ function Fact({ label, fact }: { label: string; fact: FileFact | null }): React.
 function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.JSX.Element {
   const t = useT()
   const respond = useAgentStore((s) => s.respond)
+  const locale = useLocale()
   const [all, setAll] = useState(false)
-  const [rows, setRows] = useState<OverwriteRow[]>([])
+  const [full, setFull] = useState(false)
   const deny = useRef<HTMLButtonElement>(null)
   const Icon = RISK_ICON[req.risk]
   const danger = req.risk === 'delete' || req.risk === 'overwrite'
-  const shown = all ? req.paths : req.paths.slice(0, COLLAPSED_PATHS)
+  // 줄이기 전의 경로는 눈속임 문자가 그대로 들어 있으므로 보이거나 복사하기 전에 글자로 풀어 쓴다
+  const fullOf = (i: number): string =>
+    req.fullPaths?.[i] === undefined ? req.paths[i] : escapeUnsafe(req.fullPaths[i])
+  const paths = req.paths.map((p, i) => (full ? fullOf(i) : p))
+  const shown = all ? paths : paths.slice(0, COLLAPSED_PATHS)
+  const num = (n: number, more?: boolean): string => `${n.toLocaleString(locale)}${more ? '+' : ''}`
+  const bytes = (n: number, more?: boolean): string => `${formatBytes(n)}${more ? '+' : ''}`
+  /** 삭제 대상 한 줄의 설명. 읽지 못한 대상은 없다. */
+  const describe = (target: DeleteTarget | null | undefined): string | null =>
+    !target
+      ? null
+      : target.kind === 'file'
+        ? t('agent.approval.kindFile', { size: bytes(target.size) })
+        : t('agent.approval.kindFolder', {
+            count: target.items ?? 0,
+            items: num(target.items ?? 0, target.more),
+            size: bytes(target.size, target.more)
+          })
+  // 합계는 모든 대상을 읽었을 때만 낸다(대상 자신도 센다)
+  const readable =
+    req.targets && req.targets.length > 1 && !req.omitted && req.targets.every((x) => x !== null)
+      ? (req.targets as DeleteTarget[])
+      : null
+  const sum = readable?.reduce(
+    (acc, x) => ({
+      items: acc.items + 1 + (x.items ?? 0),
+      size: acc.size + x.size,
+      more: acc.more || x.more === true
+    }),
+    { items: 0, size: 0, more: false }
+  )
+  // 폴더가 있거나 종류를 모르면 "안의 내용도 삭제된다"고 알린다
+  const mayHoldFolder =
+    !req.targets || !!req.omitted || req.targets.some((x) => x === null || x.kind === 'folder')
   const titleId = `agent-card-${req.id}`
 
   // 맨 앞 카드의 기본 포커스는 "거부"다. 글을 쓰는 중이면 키 입력이 버튼을 누르지 않게 포커스를 빼앗지 않는다.
@@ -54,18 +88,9 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
       active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))
     if (first && !typing) deny.current?.focus()
   }, [first])
-  useEffect(() => {
-    if (req.risk !== 'overwrite') return
-    let live = true
-    void compareOverwrite(req).then((r) => live && setRows(r))
-    return () => {
-      live = false
-    }
-  }, [req])
-
   const copy = async (): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(req.paths.join('\n'))
+      await navigator.clipboard.writeText(req.paths.map((_, i) => fullOf(i)).join('\n'))
       toast.success(t('agent.approval.copied'))
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
@@ -102,11 +127,15 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
         {req.sourceServer && ` · ${t('agent.approval.from', { server: req.sourceServer })}`}
       </p>
       <ul aria-label={t('agent.approval.paths')} className="mono mt-2 space-y-1 text-[11.5px]">
-        {shown.map((p, i) => (
-          <li key={i} className="break-all">
-            {p}
-          </li>
-        ))}
+        {shown.map((p, i) => {
+          const note = describe(req.targets?.[i])
+          return (
+            <li key={i} className="break-all">
+              {p}
+              {note && <span className="block text-[11px] text-[var(--mu)]">{note}</span>}
+            </li>
+          )
+        })}
       </ul>
       {!!req.omitted && (
         <p className="mt-1 text-[11.5px] text-[var(--mu)]">
@@ -114,6 +143,16 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
         </p>
       )}
       <div className="mt-1.5 flex gap-1">
+        {req.fullPaths && (
+          <button
+            type="button"
+            aria-pressed={full}
+            onClick={() => setFull(!full)}
+            className={btn('ghost', 'sm')}
+          >
+            {t('agent.approval.fullPaths')}
+          </button>
+        )}
         {req.paths.length > COLLAPSED_PATHS && (
           <button
             type="button"
@@ -132,9 +171,9 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
         </button>
       </div>
       {req.mode && <p className="mt-1.5">{t('agent.approval.mode', { mode: req.mode })}</p>}
-      {rows.length > 0 && (
+      {!!req.overwrites?.length && (
         <ul className="mt-2 space-y-1.5 rounded-md border border-[var(--bd)] bg-[var(--sf)] p-2">
-          {rows.map((row) => (
+          {req.overwrites.map((row) => (
             <li key={row.name}>
               <div className="mono break-all font-semibold">{row.name}</div>
               <div className="flex flex-col">
@@ -151,11 +190,21 @@ function Card({ req, first }: { req: ApprovalRequest; first: boolean }): React.J
           {t('agent.approval.contentSent')}
         </p>
       )}
+      {sum && (
+        <p className="mt-2 font-medium">
+          {t('agent.approval.deleteTotal', {
+            count: sum.items,
+            items: num(sum.items, sum.more),
+            size: bytes(sum.size, sum.more)
+          })}
+        </p>
+      )}
       {req.irreversible && (
         <p className="mt-2 flex items-start gap-1.5 font-semibold text-[var(--dg)]">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           <span>
-            {t('agent.approval.irreversible')} {t('agent.approval.folderContents')}
+            {t('agent.approval.irreversible')}
+            {mayHoldFolder && ` ${t('agent.approval.folderContents')}`}
           </span>
         </p>
       )}
