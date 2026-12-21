@@ -921,7 +921,7 @@ const pinKeysOf = (def: ToolDef<z.ZodObject>): string[] =>
  * 기다리는 호출에 닿지 않으므로, 호출 id로 찾아 직접 abort한다. id는 클라이언트마다 겹칠 수 있고 겹치면 다른
  * 호출이 취소되지만, 그쪽이 안전하다(호출은 다시 하면 되고 카드가 남아 실행되는 것보다 낫다).
  */
-const waiting = new Map<string, AbortController>()
+const waiting = new Map<string, Set<AbortController>>()
 
 /** 요청마다 새로 만든다(Streamable HTTP 핸들러). */
 export function createMcpToolServer(deps: McpToolDeps): McpServer {
@@ -935,7 +935,7 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
   if (gate) {
     server.server.setNotificationHandler('notifications/cancelled', (note) => {
       const { requestId } = note.params
-      if (requestId !== undefined) waiting.get(String(requestId))?.abort()
+      for (const pending of waiting.get(String(requestId)) ?? []) pending.abort()
     })
   }
   for (const def of TOOLS) {
@@ -970,7 +970,10 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
             if (source?.aborted) cancelled.abort()
             else source?.addEventListener('abort', () => cancelled.abort(), { once: true })
           }
-          if (gate) waiting.set(String(ctx.mcpReq.id), cancelled)
+          if (gate) {
+            const key = String(ctx.mcpReq.id)
+            waiting.set(key, (waiting.get(key) ?? new Set()).add(cancelled))
+          }
           // 내장 에이전트의 호출은 승인이 날 때까지 도구를 시작하지 않는다. 승인된 입력은 서버를 묶은 것이다.
           const run = (async () =>
             def.run(
@@ -1002,9 +1005,9 @@ export function createMcpToolServer(deps: McpToolDeps): McpServer {
           const { code, message } = err instanceof ops.AgentError ? err : classifyError(err)
           return codedError(code, message)
         } finally {
-          if (waiting.get(String(ctx.mcpReq.id))?.signal === cancelled.signal) {
-            waiting.delete(String(ctx.mcpReq.id))
-          }
+          const key = String(ctx.mcpReq.id)
+          waiting.get(key)?.delete(cancelled)
+          if (waiting.get(key)?.size === 0) waiting.delete(key)
           call?.end()
         }
       }

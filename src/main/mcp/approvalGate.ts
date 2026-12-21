@@ -79,7 +79,7 @@ export interface ApprovalRequest {
 
 export type GateEvent =
   | { type: 'request'; request: ApprovalRequest }
-  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' | 'disconnected' }
+  | { type: 'closed'; id: string; reason: 'answered' | 'stopped' | 'disconnected' | 'expired' }
 
 /** 게이트가 검사할 호출 하나 */
 export interface GateCall {
@@ -132,7 +132,7 @@ function affectedDirs(tool: string, input: Record<string, unknown>, mod: typeof 
   if (tool === 'upload') return strings(input.remoteDir)
   if (tool === 'download') return strings(input.localDir)
   if (tool === 'copy_between_servers') return strings(input.destDir)
-  return PATH_KEYS.flatMap((key) => strings(input[key])).map((p) => mod.dirname(p))
+  return PATH_KEYS.flatMap((key) => strings(input[key])).map((p) => mod.dirname(mod.normalize(p)))
 }
 
 const under = (mod: typeof path, prefix: string, p: string): boolean => {
@@ -161,7 +161,7 @@ function sessionDir(
 const UNSAFE =
   // 결합 문자(U+034F, 변이 선택자)를 일부러 문자 집합에 넣는다
   // eslint-disable-next-line no-misleading-character-class
-  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
+  /(?! )[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Zs}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu
 
 /** 카드에 보일 경로: 눈속임이 되는 문자를 이스케이프하고 긴 경로는 가운데를 줄인다 */
 function show(p: string): string {
@@ -218,6 +218,8 @@ export function createApprovalGate(
   const pending = new Map<string, { request: ApprovalRequest; finish: (answer: Closing) => void }>()
   /** `cancelAll`이 불릴 때마다 오른다: 그 전에 시작한 호출은 재분류 중이었어도 끝난다 */
   let generation = 0
+  /** 서버마다 `dropServer`가 불린 횟수: 승인 뒤 재분류 중에 그 연결이 끊겼다면 그 승인은 새 연결의 것이 아니다 */
+  const drops = new Map<string, number>()
   const listeners = new Set<(event: GateEvent) => void>()
   const emit = (event: GateEvent): void => listeners.forEach((listener) => listener(event))
 
@@ -275,7 +277,7 @@ export function createApprovalGate(
         .filter((job) => ids.includes(job.id))
         .map((job) => ({
           server: job.server,
-          path: job.sourcePath ? `${job.sourcePath} → ${job.remotePath}` : job.remotePath
+          path: show(job.sourcePath ? `${job.sourcePath} → ${job.remotePath}` : job.remotePath)
         }))
     } catch {
       return []
@@ -329,11 +331,9 @@ export function createApprovalGate(
             type: 'closed',
             id,
             reason:
-              answer === 'stopped' || answer === 'expired'
-                ? 'stopped'
-                : answer === 'disconnected'
-                  ? answer
-                  : 'answered'
+              answer === 'stopped' || answer === 'expired' || answer === 'disconnected'
+                ? answer
+                : 'answered'
           })
         } catch {
           // 카드가 닫힌 것을 알리지 못했을 뿐이다
@@ -363,7 +363,17 @@ export function createApprovalGate(
     })
   }
 
-  async function decide(call: GateCall, gen: number): Promise<Record<string, unknown>> {
+  /** `authorize`가 끝에서 확인한 뒤에만 세션 허용을 저장한다: 응답과 중지가 겹쳐도 허용이 남지 않는다 */
+  interface Flags {
+    stopped: boolean
+    grants: Grant[]
+  }
+
+  async function decide(
+    call: GateCall,
+    gen: number,
+    flags: Flags
+  ): Promise<Record<string, unknown>> {
     if (
       call.tool === 'delete' &&
       strings(call.input.paths).some((p) => path.posix.normalize(p) === '/')
@@ -380,7 +390,8 @@ export function createApprovalGate(
         : undefined
     halt?.catch(() => undefined)
     const race = <T>(work: Promise<T>): Promise<T> => (halt ? Promise.race([work, halt]) : work)
-    const cancelled = (): boolean => gen !== generation || call.signal?.aborted === true
+    const cancelled = (): boolean =>
+      gen !== generation || call.signal?.aborted === true || flags.stopped
 
     const input = { ...call.input }
     if (call.pinRelay) {
@@ -398,13 +409,19 @@ export function createApprovalGate(
     }
     const pinned = { ...call, input }
     const server = typeof input.server === 'string' ? input.server : 'local'
+    const dropped = (): number => (drops.get(server) ?? 0) + (drops.get(sourceOf(input) ?? '') ?? 0)
+    const startDrops = dropped()
 
     let approved: Risk | undefined
     for (;;) {
       const risk = await race(call.classify(input))
       if (cancelled()) throw stoppedError()
+      if (dropped() !== startDrops) {
+        throw new AgentError('NOT_CONNECTED', 'The connection closed while waiting for approval.')
+      }
       if (approved !== undefined && rank(risk) <= rank(approved)) return input
-      if (autoRuns(risk) || granted(pinned, risk, server)) return input
+      if (autoRuns(risk) || (overrides[risk] !== false && granted(pinned, risk, server)))
+        return input
       const answer = await ask(pinned, risk, halt)
       // 응답이 온 사이에 중지됐다면 허용을 남기지 않고 끝낸다
       if (cancelled()) throw stoppedError()
@@ -413,7 +430,7 @@ export function createApprovalGate(
       approved = risk
       const dir = sessionDir(call.tool, input, pathModule(call.tool))
       if (answer === 'allow-session' && risk !== 'delete' && dir !== undefined) {
-        grants.push({ server, source: sourceOf(input), dir, tool: call.tool, risk })
+        flags.grants.push({ server, source: sourceOf(input), dir, tool: call.tool, risk })
       }
     }
   }
@@ -462,6 +479,7 @@ export function createApprovalGate(
 
     /** 그 연결이 끊기면 그 서버의 세션 허용을 지우고 그 서버를 기다리는 카드를 닫는다(B12) */
     dropServer(server: string): void {
+      drops.set(server, (drops.get(server) ?? 0) + 1)
       for (const { request, finish } of [...pending.values()]) {
         const touched = [
           request.server,
@@ -479,9 +497,13 @@ export function createApprovalGate(
      * 카드가 보인 서버에서 실행된다, B11), 거부·중지면 던진다.
      */
     async authorize(call: GateCall): Promise<Record<string, unknown>> {
-      const input = await decide(call, generation)
-      // 에이전트가 이미 호출을 취소했다면 도구를 시작하지 않는다
-      if (call.signal?.aborted) throw stoppedError()
+      const gen = generation
+      const flags: Flags = { stopped: false, grants: [] }
+      void call.stopped?.then(() => (flags.stopped = true))
+      const input = await decide(call, gen, flags)
+      // 에이전트가 취소했거나 사용자가 중지했다면 도구를 시작하지 않고 허용도 남기지 않는다
+      if (call.signal?.aborted || flags.stopped || gen !== generation) throw stoppedError()
+      grants.push(...flags.grants)
       return input
     }
   }

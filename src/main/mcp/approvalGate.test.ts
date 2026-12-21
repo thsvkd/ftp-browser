@@ -404,8 +404,14 @@ describe('approvalGate hardening', () => {
     gate.subscribe(() => {
       throw new Error('window gone')
     })
-    await expect(gate.authorize(callOf('x', 'write'))).rejects.toThrow('window gone')
-    expect(gate.pendingCount()).toBe(0)
+    vi.useFakeTimers()
+    try {
+      await expect(gate.authorize(callOf('x', 'write'))).rejects.toThrow('window gone')
+      expect(gate.pendingCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0) // 보여 주지 못한 카드의 만료 타이머도 남지 않는다
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   // covers: Test-1493
@@ -468,7 +474,11 @@ describe('approvalGate hardening', () => {
       'a\u3164b', // 한글 채움 문자
       'a\u034Fb',
       'a\uFE0Fb', // 변이 선택자
-      'a\u{E0041}b' // 태그 문자
+      'a\u{E0041}b', // 태그 문자
+      'a\u2800b', // 점자 빈칸
+      'a\u17B4b',
+      'a\u180Bb',
+      'a\uFFFCb'
     ]
     const pending = gate.authorize(callOf('delete', 'delete', { paths: [...odd, '/문서/a b.txt'] }))
     await settle()
@@ -573,7 +583,7 @@ describe('approvalGate hardening', () => {
       await vi.advanceTimersByTimeAsync(2)
       await outcome
       expect(gate.pendingCount()).toBe(0)
-      expect(events.at(-1)).toMatchObject({ type: 'closed', reason: 'stopped' })
+      expect(events.at(-1)).toMatchObject({ type: 'closed', reason: 'expired' })
       // 응답한 카드의 타이머는 남지 않는다
       const answered = gate.authorize(callOf('x', 'write'))
       await vi.advanceTimersByTimeAsync(0)
@@ -701,6 +711,101 @@ describe('approvalGate hardening', () => {
     await grant
     await gate.authorize(dots('/pub/..cache/b'))
     expect(requests(events)).toHaveLength(3)
+  })
+
+  // covers: Test-1503
+  it('asks again when the user turned the rating to always ask, even inside a session allowance', async () => {
+    const chmod = (): GateCall =>
+      callOf('chmod', 'write', { server: 'me@a.lan:21', path: '/d/a', mode: '644' })
+    const first = gate.authorize(chmod())
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    await gate.authorize(chmod()) // 허용 범위 안이라 묻지 않는다
+    expect(requests(events)).toHaveLength(1)
+    gate.setOverride('write', false)
+    const again = gate.authorize(chmod())
+    await settle()
+    expect(requests(events)).toHaveLength(2)
+    gate.respond(last().id, 'deny')
+    await again.catch(() => undefined)
+  })
+
+  // covers: Test-1504
+  it('takes the folder of a path after normalizing it, not before', async () => {
+    const chmod = (path: string): GateCall =>
+      callOf('chmod', 'write', { server: 'me@a.lan:21', path, mode: '644' })
+    const first = gate.authorize(chmod('/team/private/approved/file'))
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    await first
+    const outside = gate.authorize(chmod('/team/private/approved/..'))
+    await settle()
+    expect(requests(events)).toHaveLength(2) // 정규화하면 /team/private라 허용 밖이다
+    gate.respond(last().id, 'deny')
+    await outside.catch(() => undefined)
+  })
+
+  // covers: Test-1505
+  it('starts nothing and keeps no allowance when the user stops the call as the answer arrives', async () => {
+    let stop = (): void => undefined
+    const stopped = new Promise<void>((resolve) => (stop = resolve))
+    const call = (): GateCall => ({
+      ...callOf('rename', 'write', { server: 'me@a.lan:21', from: '/d/a', to: '/d/b' }),
+      stopped
+    })
+    const first = gate.authorize(call())
+    const outcome = expect(first).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
+    await settle()
+    gate.respond(last().id, 'allow-session')
+    stop() // 응답이 처리되기 전에 사용자가 중지했다
+    await outcome
+    const again = gate.authorize({
+      ...callOf('rename', 'write', { server: 'me@a.lan:21', from: '/d/c', to: '/d/e' })
+    })
+    await settle()
+    expect(requests(events)).toHaveLength(2) // 남은 허용이 있다면 묻지 않았을 것이다
+    gate.respond(last().id, 'deny')
+    await again.catch(() => undefined)
+  })
+
+  // covers: Test-1506
+  it('does not carry an approval over to a new connection that was made while it was rated again', async () => {
+    let release = (): void => undefined
+    let rated = 0
+    const slow: GateCall = {
+      ...callOf('rename', 'write', { server: 'me@a.lan:21', from: '/d/a', to: '/d/b' }),
+      classify: () =>
+        ++rated === 1
+          ? Promise.resolve('write')
+          : new Promise<Risk>((resolve) => (release = () => resolve('write')))
+    }
+    const pending = gate.authorize(slow)
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'NOT_CONNECTED' })
+    await settle()
+    gate.respond(last().id, 'allow') // 승인 뒤 재분류가 시작된다
+    await settle()
+    gate.dropServer('me@a.lan:21') // 그 사이 연결이 끊긴다
+    release()
+    await outcome
+  })
+
+  // covers: Test-1494
+  it('escapes the paths of the jobs on a card too', async () => {
+    const job = {
+      id: 'j1',
+      server: 'me@a.lan:21',
+      remotePath: '/a/x\u202Ey\nz',
+      sourcePath: undefined
+    }
+    const retry = gate.authorize({
+      ...callOf('retry_jobs', 'overwrite', { ids: ['j1'] }),
+      deps: { transfers: { getAll: () => [job] } } as never
+    })
+    await settle()
+    expect(last().jobs?.[0].path).toBe('/a/x\\u{202E}y\\u{A}z')
+    gate.respond(last().id, 'allow')
+    await retry
   })
 
   // covers: Test-1495

@@ -97,7 +97,7 @@ describe('McpService: a call the agent gave up on', () => {
   it('closes the card when the client times the call out and only sends a cancel notification', async () => {
     const client = await sdkClient()
     const running = client
-      .callTool({ name: 'create_directory', arguments: { path: '/made' } }, { timeout: 300 })
+      .callTool({ name: 'create_directory', arguments: { path: '/made' } }, { timeout: 1500 })
       .catch((err: unknown) => err)
     const id = await cardId()
     expect(await running).toBeInstanceOf(Error)
@@ -120,6 +120,33 @@ describe('McpService: a call the agent gave up on', () => {
     expect(await running).toBeDefined()
     await expectClosedAndNotRun(id)
     await client.close()
+  })
+
+  // covers: Test-1507
+  it('closes every waiting call that shares the id of a cancelled one', async () => {
+    const a = await sdkClient()
+    const b = await sdkClient() // 두 클라이언트는 같은 요청 id(0)부터 센다
+    const controller = new AbortController()
+    const first = a
+      .callTool(
+        { name: 'create_directory', arguments: { path: '/made' } },
+        { signal: controller.signal }
+      )
+      .catch((err: unknown) => err)
+    await until(() => gate.pendingCount() === 1)
+    const second = b
+      .callTool({ name: 'create_directory', arguments: { path: '/other' } })
+      .catch((err: unknown) => err)
+    await until(() => gate.pendingCount() === 2)
+    const ids = gate.pending().map((card) => card.id)
+    controller.abort()
+    await first
+    await until(() => gate.pendingCount() === 0)
+    expect(gate.pendingCount()).toBe(0)
+    for (const id of ids) expect(gate.respond(id, 'allow')).toBe(false)
+    expect(h.remote.nodes.has('/made')).toBe(false)
+    expect(h.remote.nodes.has('/other')).toBe(false)
+    await Promise.all([a.close(), b.close(), second])
   })
 
   // covers: Test-1493
