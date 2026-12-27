@@ -724,18 +724,21 @@ describe('AcpRunner stale events and races', () => {
     expect(await runner.send('two')).toEqual({ ok: true, stopReason: 'end_turn' })
   })
 
-  // covers: Test-1552
-  it('kills an adapter that ignores SIGTERM after a grace period', async () => {
-    const { runner, procs } = make({ scenario: 'ignore-term', killGraceMs: 200 })
-    await runner.start()
-    const kill = vi.spyOn(procs[0], 'kill')
-    runner.dispose()
-    expect(kill.mock.calls).toEqual([[]])
-    await new Promise((r) => setTimeout(r, 100))
-    expect(kill.mock.calls).toEqual([[]]) // 유예 시간 안에는 SIGKILL을 보내지 않는다
-    await vi.waitFor(() => expect(procs[0].signalCode).toBe('SIGKILL'), { timeout: 3000 })
-    expect(kill.mock.calls).toEqual([[], ['SIGKILL']])
-  })
+  // covers: Test-1552 (Windows에는 무시할 수 있는 SIGTERM이 없다: kill()이 곧바로 프로세스를 끝낸다)
+  it.skipIf(process.platform === 'win32')(
+    'kills an adapter that ignores SIGTERM after a grace period',
+    async () => {
+      const { runner, procs } = make({ scenario: 'ignore-term', killGraceMs: 200 })
+      await runner.start()
+      const kill = vi.spyOn(procs[0], 'kill')
+      runner.dispose()
+      expect(kill.mock.calls).toEqual([[]])
+      await new Promise((r) => setTimeout(r, 100))
+      expect(kill.mock.calls).toEqual([[]]) // 유예 시간 안에는 SIGKILL을 보내지 않는다
+      await vi.waitFor(() => expect(procs[0].signalCode).toBe('SIGKILL'), { timeout: 3000 })
+      expect(kill.mock.calls).toEqual([[], ['SIGKILL']])
+    }
+  )
 })
 
 describe('adapter environment', () => {
