@@ -39,8 +39,10 @@ describe('what main puts on an approval card', () => {
     tool: string,
     args: Record<string, unknown>
   ): Promise<ApprovalRequest> => {
-    const running = call(client, tool, args)
-    for (let i = 0; i < 200 && requests().length === 0; i++) await settle()
+    let ended = false
+    const running = call(client, tool, args).finally(() => (ended = true))
+    // 횟수로 끊으면 느린 러너에서 카드보다 먼저 포기하고, 답할 사람이 없는 호출을 끝없이 기다린다
+    while (!ended && requests().length === 0) await settle()
     const card = requests().at(-1)
     if (!card) throw new Error(`no card for ${tool}: ${JSON.stringify(await running)}`)
     gate.respond(card.id, 'deny')
