@@ -796,21 +796,28 @@ describe('round 5: secrets, links, read roots and tab roots', () => {
     forbidden(await call(client, 'download', { remotePaths: ['/r/a.txt'], localDir: outside }))
   })
 
-  it('only takes a tab folder under the home folder as a place to change, and refuses links as rename sources', async () => {
-    // covers: Test-1464
-    const elsewhere = path.join(tmp, 'elsewhere')
-    await put(path.join(elsewhere, 'a.txt'), 'a')
-    const store = createUiContextStore(() => true)
-    store.set({
-      active: { kind: 'local', path: elsewhere },
-      selection: [],
-      tabs: [{ kind: 'local', path: elsewhere }]
-    })
-    const tab = await asBuiltin({ uiContext: store })
-    forbidden(await call(tab.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
-    expect(await exists(path.join(elsewhere, 'a.txt'))).toBe(true)
-    await tab.close()
+  // Windows는 드라이브가 여러 개라 홈 밖의 탭 폴더도 받는다(`onUserVolume`)
+  it.skipIf(process.platform === 'win32')(
+    'only takes a tab folder under the home folder as a place to change',
+    async () => {
+      // covers: Test-1464
+      const elsewhere = path.join(tmp, 'elsewhere')
+      await put(path.join(elsewhere, 'a.txt'), 'a')
+      const store = createUiContextStore(() => true)
+      store.set({
+        active: { kind: 'local', path: elsewhere },
+        selection: [],
+        tabs: [{ kind: 'local', path: elsewhere }]
+      })
+      const tab = await asBuiltin({ uiContext: store })
+      forbidden(await call(tab.client, 'local_delete', { paths: [path.join(elsewhere, 'a.txt')] }))
+      expect(await exists(path.join(elsewhere, 'a.txt'))).toBe(true)
+      await tab.close()
+    }
+  )
 
+  it('refuses links as rename sources', async () => {
+    // covers: Test-1464
     await put(at('real.txt'), 'r')
     await fs.symlink(at('real.txt'), at('lnk'))
     forbidden(await call(client, 'local_rename', { from: at('lnk'), to: at('moved') }))
