@@ -7,7 +7,8 @@ import { Writable } from 'stream'
 import { FtpFileOperations } from './FtpFileOperations'
 import { fastUpload, DOWNLOAD_WRITE_BUFFER } from './fastTransfer'
 import { SegmentWriter } from './segmentWriter'
-import type { Client } from 'basic-ftp'
+import { Client as RealClient, type Client } from 'basic-ftp'
+import { startMockFtpServer } from '../transfer/__fixtures__/mockFtpServer'
 import type { FtpConnectionManager, FtpMutationEvent } from './FtpConnectionManager'
 
 // 업로드는 fastUpload를 흉내 낸다. 실제 읽기 동작은 fastTransfer.test.ts가 목 서버로 확인한다.
@@ -26,7 +27,9 @@ interface MockClient {
   removeEmptyDir: ReturnType<typeof vi.fn>
   rename: ReturnType<typeof vi.fn>
   sendIgnoringError: ReturnType<typeof vi.fn>
+  send: ReturnType<typeof vi.fn>
   trackProgress: ReturnType<typeof vi.fn>
+  close: ReturnType<typeof vi.fn>
 }
 
 function plainContext(): MockClient['ftp'] {
@@ -48,7 +51,9 @@ function createMockManager(): {
     removeEmptyDir: vi.fn().mockResolvedValue(undefined),
     rename: vi.fn().mockResolvedValue(undefined),
     sendIgnoringError: vi.fn().mockResolvedValue({ code: 257, message: '257 OK' }),
-    trackProgress: vi.fn()
+    send: vi.fn().mockResolvedValue({ code: 200, message: '200 OK' }),
+    trackProgress: vi.fn(),
+    close: vi.fn()
   }
 
   const emit = vi.fn()
@@ -490,7 +495,9 @@ describe('FtpFileOperations', () => {
         removeEmptyDir: vi.fn(),
         rename: vi.fn(),
         sendIgnoringError: vi.fn(),
-        trackProgress: vi.fn()
+        send: vi.fn(),
+        trackProgress: vi.fn(),
+        close: vi.fn()
       }
     }
     // 전용 클라이언트는 mock manager의 클라이언트와 달라야 "메인 클라이언트를 안 쓴다"를 증명할 수 있다.
@@ -621,6 +628,88 @@ describe('FtpFileOperations', () => {
     it('emits "mkdir" mutation after mkdir', async () => {
       await ops.mkdir('/remote/parent/newdir')
       expect(lastMutation()).toEqual({ kind: 'mkdir', remotePath: '/remote/parent/newdir' })
+    })
+  })
+
+  describe('readFile and chmod (agent tools)', () => {
+    it('collects a remote file into a buffer and fails once it passes the byte limit', async () => {
+      // covers: Test-1438
+      mockClient.downloadTo.mockImplementation(async (sink: Writable, remote: string) => {
+        expect(remote).toBe('/remote/a.txt')
+        sink.write(Buffer.from('hello '))
+        sink.write(Buffer.from('world'))
+        sink.end()
+      })
+      expect((await ops.readFile('/remote/a.txt', 100)).toString()).toBe('hello world')
+
+      mockClient.downloadTo.mockImplementation(async (sink: Writable) => {
+        // basic-ftp는 싱크의 쓰기 오류로 downloadTo를 실패시킨다
+        await new Promise<void>((resolve, reject) => {
+          sink.on('error', () => {})
+          sink.write(Buffer.alloc(11), (err) => (err ? reject(err) : resolve()))
+        })
+      })
+      await expect(ops.readFile('/remote/a.txt', 10)).rejects.toMatchObject({
+        message: expect.stringMatching(/read limit/),
+        code: 'READ_LIMIT'
+      })
+      // 받던 전송을 끊은 연결은 서버의 뒤늦은 응답과 어긋나므로 닫는다(다음 작업이 새로 로그인한다)
+      expect(mockClient.close).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not close the connection when the read fails for another reason', async () => {
+      // covers: Test-1438
+      mockClient.downloadTo.mockRejectedValue(new Error('550 No such file'))
+
+      await expect(ops.readFile('/remote/a.txt', 10)).rejects.toThrow(/550/)
+      expect(mockClient.close).not.toHaveBeenCalled()
+    })
+
+    it('keeps the main connection usable after a read passes the byte limit', async () => {
+      // covers: Test-1438
+      // basic-ftp는 싱크 오류에서 작업을 바로 거절하고 서버의 뒤늦은 226·426을 기다리지 않는다. 그 응답이 다음
+      // 명령보다 늦게 오면 어긋나지만, 루프백 목 서버는 응답이 즉시 와서 그 경합을 재현하지 못한다. 이 테스트는
+      // 연결이 닫히고 다음 읽기가 새 연결에서 끝까지 되는 계약을 지킨다.
+      const server = await startMockFtpServer({ file: Buffer.alloc(2 * 1024 * 1024, 'x') })
+      const access = async (): Promise<RealClient> => {
+        const c = new RealClient()
+        await c.access({ host: '127.0.0.1', port: server.port, user: 'u', password: 'p' })
+        return c
+      }
+      let current = await access()
+      // FtpConnectionManager.runOnMainClient처럼 닫힌 클라이언트는 새로 로그인해 쓴다
+      const manager = {
+        runOnMainClient: async <T>(task: (c: RealClient) => Promise<T>): Promise<T> => {
+          if (current.closed) current = await access()
+          return task(current)
+        },
+        emit: vi.fn()
+      } as unknown as FtpConnectionManager
+      const real = new FtpFileOperations(manager)
+      try {
+        await expect(real.readFile('/big', 1024)).rejects.toMatchObject({ code: 'READ_LIMIT' })
+        expect(current.closed).toBe(true)
+
+        const whole = await real.readFile('/big', 4 * 1024 * 1024)
+        expect(whole.length).toBe(2 * 1024 * 1024)
+      } finally {
+        current.close()
+        await server.close()
+      }
+    })
+
+    it('sends SITE CHMOD for the path and mode', async () => {
+      // covers: Test-1438
+      await ops.chmod('/remote/run.sh', '755')
+
+      expect(mockClient.send).toHaveBeenCalledWith('SITE CHMOD 755 /remote/run.sh')
+    })
+
+    it('refuses a mode that is not octal and a path with a line break before sending anything', async () => {
+      // covers: Test-1438
+      await expect(ops.chmod('/remote/a', '75x')).rejects.toThrow(/mode/)
+      await expect(ops.chmod('/remote/a\r\nDELE x', '755')).rejects.toThrow(/line break/)
+      expect(mockClient.send).not.toHaveBeenCalled()
     })
   })
 })

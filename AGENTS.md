@@ -174,18 +174,65 @@ Before writing a spec, a test, or any code:
 
 ## Agent access (MCP and `ftpb`)
 
-Spec: `docs/handoff/agent-access.md`. Off by default. The app shows each tool's risk but never asks
-before running it; approval is left to the agent tool (Claude Code, Codex…).
+Spec: `docs/handoff/agent-access.md`. Off by default. For external agents (Claude Code, Codex…) the
+app shows each tool's risk but never asks before running it; approval is left to the agent tool.
+The built-in agent (spec `docs/handoff/builtin-agent.md`) is different: its calls arrive on their own
+token and wait for the user's approval (`approvalGate.ts`, below).
 
 - `src/main/mcp/McpService.ts`: Streamable HTTP on 127.0.0.1:47821, Bearer token, Host/Origin
   checks; writes the discovery files `<userData>/agent/{endpoint.json,token}` (0600, `discovery.ts`).
-- `mcpTools.ts`: the 12 tools in one `TOOLS` list. `risk` (read · write · upload · delete) builds both
+- `mcpTools.ts`: the 18 external tools (25 for the built-in agent, which also gets 6 `local_*` tools and
+  `get_ui_context`, `builtinOnly`) in one `TOOLS` list. `risk` (read · write · upload · overwrite · delete) builds both
   the `[RISK: …]` first description line and the annotations. Tools call the app services
   (`AgentDeps`) through `agentOps.ts` (connect, rename, delete, download/upload planning);
   `jobTracker.ts` remembers finished jobs for `wait_for_jobs`; `thumbnailPreviews.ts` keeps one
   preview queue per connection. Errors are `CODE: message next-step` isError results. A new tool
-  goes into `TOOLS`, the §2 table of the spec, Test-450 (`TOOL_COUNT` in `McpService.test.ts`) and
+  goes into `TOOLS`, the §2 table of the spec, Test-450 (`TOOL_COUNT` in `McpService.test.ts`), `riskPolicy.ts` and
   an `agent.action.<name>` message in every locale (Test-1350).
+- Callers (`McpService.ts`): the external token and the built-in token have separate handlers, so the
+  caller (`audience`) comes from the server's own token check and never from request headers or
+  bodies. A built-in tool server is only built with a gate (fail-closed). Local paths for the
+  built-in tools go through one policy (`localPolicy.ts`, spec B19).
+- Approval gate (`approvalGate.ts`, built-in calls only): `riskPolicy.ts` rates each call
+  (`classifyCall`; unknown tools are `delete`), presets (ask all · auto edit · auto) and per-level
+  overrides decide whether to ask, and `authorize` waits for `respond`. Only `allow` and
+  `allow-session` approve. It rates again right before running and asks again when the risk rose;
+  a session allowance covers one folder, one server, one tool. Auto mode and a turned-off delete or
+  overwrite question never survive an app restart. `subscribe`, `pending()` and `grants()` feed the
+  window through the IPC below (the UI is `components/agent/`, phase 4b). Test numbers 1400–1410 and 1484–1495.
+- Built-in agent IPC (`ipc/agentChatHandlers.ts`, spec B20, shared types `shared/types/agent.ts`):
+  `agent:*` channels for sign-in, the conversation (one provider at a time; starting the other ends
+  the open one), approvals, policy, session allowances, extra allowed folders (`agent.allowedFolders`,
+  validated by `localGuard` with the tab-folder rule: under the home folder or an external volume,
+  saves applied one at a time) and tab locations (`agent:ui-context`; local paths must be absolute;
+  a local tab folder counts as allowed only when `LocalFileSystem.wasListed`, a guard against
+  renderer bugs that assumes an uncompromised renderer). A closing window, including one recreated
+  by macOS `activate`, ends the chat, sign-in, waiting cards and the reported tabs
+  (`endChatWhenWindowCloses`). The spec's B20 tables are the channel list (19 channels;
+  `agent:logout` came with 4b). Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
+- Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
+  (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
+  state/pending cards/grants after a reload). The right rail has Info and Agent tabs
+  (`RightRail.tsx`); the Agent panel can float (`AgentFloating`, `Alt+Shift+A`). Approval cards
+  default focus to Deny (not while the message box, another field or a dialog has it; Esc in the
+  message box moves focus to Deny, Enter there still sends); Auto and a turned-off overwrite/delete question go through a confirm
+  dialog and send `confirmed: true`. Agent text is rendered as React text nodes only (no HTML,
+  images or links) and every chat text, code blocks included, goes through `escapeUnsafe`. All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
+  Cards show what main read before asking (`ApprovalRequest.targets`, `overwrites`, `fullPaths`, from
+  `mcp/cardDetails.ts` via `GateCall.inspect`: delete target kinds and bounded folder counts, overwrite
+  size/mtime comparison, unescaped full paths; read-only, 5 s limit, never used for decisions). The
+  renderer escapes `fullPaths` with `shared/escapeUnsafe.ts`.
+  Safety rules (Test-1620–1646): a card that just came first keeps Allow and Allow for this session
+  disabled for 400 ms (`ALLOW_DELAY_MS`; Deny works at once; the list in `ApprovalCards` arms the
+  first card's id and resets whenever the first card changes) and locks its buttons after answering;
+  main puts every path in `fullPaths` (up to 2,000) and a card that could not list them all cannot be
+  allowed; the renderer never trusts `canAllowSession` on a delete; the confirm dialogs for Auto and for
+  turning off the overwrite/delete question start on Cancel (`ConfirmRequest.focusCancel`; plain delete
+  confirmations still start on the confirm button); Back to Ask all clears every step the user turned on;
+  `--dgx` is the text color on `--dg` (contrast test in `styles/contrast.test.ts`).
+  The transfer panel lives inside `main` so it never covers the rail;
+  a long card keeps its buttons pinned to the bottom of the list.
+  Test numbers 1586–1604, 1612–1646 and the `covers` of 1425–1430.
 - Target connection (`agentTarget.ts`, multi-connection MC18): the remote tools and `disconnect`
   take an optional `server`; without it they use the connection the agent last connected or named
   while still connected, else the only one; none is `NOT_CONNECTED`, two or more `AMBIGUOUS`.

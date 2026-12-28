@@ -455,6 +455,11 @@ function isBuildWinInvocation(line: string): boolean {
   return /^npm(?:\.cmd)?\s+run\s+build:win(?:\s|;|$)/.test(unprefixed)
 }
 
+const AGENT_BINARY_EXCLUDES = [
+  '!**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**/*}',
+  '!**/node_modules/@openai/codex-*{,/**/*}'
+]
+
 describe('electron-builder.yml Windows release contract', () => {
   const yml = readRepoFile('electron-builder.yml')
 
@@ -529,7 +534,9 @@ describe('electron-builder.yml Windows release contract', () => {
     const topLevel = lists.filter((list) => list.indent === 0)
     expect(topLevel).toHaveLength(1)
     const patterns = topLevel[0].items
-    expect(patterns).toEqual(allowList)
+    // 허용 목록 뒤에는 제외(`!`) 패턴만 올 수 있다(내장 에이전트 바이너리 제외는 아래 별도 시험)
+    expect(patterns.slice(0, allowList.length)).toEqual(allowList)
+    expect(patterns.slice(allowList.length).every((p) => p.startsWith('!'))).toBe(true)
     const platformLists = lists.filter((list) => list.indent > 0)
     for (const { items } of platformLists)
       expect(items.slice(0, allowList.length)).toEqual(allowList)
@@ -557,6 +564,14 @@ describe('electron-builder.yml Windows release contract', () => {
     expect(yamlListItems(yml, 'files')).toContain('out/**')
   })
 
+  it('should not ship the claude and codex CLI binaries the agent adapters pull in', () => {
+    // covers: Test-1529
+    // 내장 에이전트의 어댑터 패키지는 플랫폼별 claude·codex 바이너리(각 300MB 이상)를 선택 의존성으로 끌고 온다.
+    // 앱은 사용자가 설치한 CLI를 쓰므로(builtin-agent B3) 모든 files 목록에서 뺀다.
+    for (const { items } of eachYamlList(yml, 'files'))
+      expect(items).toEqual(expect.arrayContaining(AGENT_BINARY_EXCLUDES))
+  })
+
   it('should ship koffi unpacked on Windows only', () => {
     // koffi는 Windows 희소 파일(sparseFile.ts)에만 쓰인다. 맥·리눅스 패키지에 네이티브 모듈을 싣지 않는다.
     // 플랫폼 files는 최상위 목록을 대신하므로 허용 목록을 되풀이한 뒤 koffi만 뺀다
@@ -565,7 +580,8 @@ describe('electron-builder.yml Windows release contract', () => {
       'resources/**',
       'package.json',
       '!**/node_modules/koffi{,/**/*}',
-      '!**/node_modules/@koromix{,/**/*}'
+      '!**/node_modules/@koromix{,/**/*}',
+      ...AGENT_BINARY_EXCLUDES
     ]
     expect(yamlListItems(yamlBlock(yml, 'mac'), 'files')).toEqual(files)
     expect(yamlListItems(yamlBlock(yml, 'linux'), 'files')).toEqual(files)

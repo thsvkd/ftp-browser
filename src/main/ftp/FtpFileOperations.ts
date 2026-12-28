@@ -1,10 +1,18 @@
 import { close, open } from 'fs'
 import { stat, unlink } from 'fs/promises'
+import { Writable } from 'stream'
 import { promisify } from 'util'
 import type { Client } from 'basic-ftp'
 import { FtpConnectionManager } from './FtpConnectionManager'
 import { fastUpload } from './fastTransfer'
 import { SegmentWriter, downloadInto } from './segmentWriter'
+
+/** CR·LF·NUL이 든 명령은 basic-ftp가 task 안에서 throw하며 메인 클라이언트를 막는다(FtpConnectionManager.list와 같다). */
+function assertCommandSafe(remotePath: string): void {
+  if (/[\r\n\0]/.test(remotePath)) {
+    throw new Error('Invalid remote path: it contains a line break or NUL character.')
+  }
+}
 
 export interface ProgressInfo {
   bytes: number
@@ -260,5 +268,53 @@ export class FtpFileOperations {
   async mkdir(remotePath: string, isCancelled?: () => boolean): Promise<void> {
     await this.manager.runOnMainClient((client) => ensureRemoteDir(client, remotePath, isCancelled))
     this.manager.emit('mutation', { kind: 'mkdir', remotePath })
+  }
+
+  /**
+   * 원격 파일 전체를 메모리로 읽는다(에이전트의 텍스트 읽기). `maxBytes`를 넘기면 받던 것을 멈추고 `code`가
+   * `READ_LIMIT`인 오류를 던진다. 받던 전송을 끊은 연결은 서버의 뒤늦은 226·426 응답이 다음 명령의 응답으로 읽혀
+   * 어긋나므로 연결을 닫는다: 다음 작업은 `runOnMainClient`가 새로 로그인한 연결에서 한다.
+   * CR·LF·NUL이 든 명령은 basic-ftp가 task 안에서 throw하며 메인 클라이언트를 막으므로 먼저 거절한다.
+   */
+  async readFile(remotePath: string, maxBytes: number): Promise<Buffer> {
+    assertCommandSafe(remotePath)
+    const chunks: Buffer[] = []
+    let total = 0
+    let overflowed = false
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, done): void {
+        total += chunk.length
+        if (total > maxBytes) {
+          overflowed = true
+          return done(new Error('The file is larger than the read limit.'))
+        }
+        chunks.push(chunk)
+        done()
+      }
+    })
+    await this.manager.runOnMainClient(async (client) => {
+      try {
+        await client.downloadTo(sink, remotePath)
+      } catch (err) {
+        if (!overflowed) throw err
+        client.close()
+        throw Object.assign(new Error('The file is larger than the read limit.'), {
+          code: 'READ_LIMIT'
+        })
+      }
+    })
+    return Buffer.concat(chunks)
+  }
+
+  /**
+   * `SITE CHMOD`. 서버마다 지원이 다르므로 거절 응답은 그대로 오류가 된다. shortcut: 'mutation' 알림 종류에
+   * chmod가 없어 GUI 목록이 저절로 새로 고쳐지지 않는다, 목록이 권한을 보이게 되면 알림 종류를 더한다.
+   */
+  async chmod(remotePath: string, mode: string): Promise<void> {
+    assertCommandSafe(remotePath)
+    if (!/^[0-7]{3}$/.test(mode)) {
+      throw new Error('Invalid mode: use 3 octal digits, e.g. 755.')
+    }
+    await this.manager.runOnMainClient((client) => client.send(`SITE CHMOD ${mode} ${remotePath}`))
   }
 }

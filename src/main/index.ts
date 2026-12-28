@@ -20,7 +20,12 @@ import {
   registerMcpHandlers
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
+import { createAgentService } from './agent/agentService'
+import { endChatWhenWindowCloses, registerAgentChatHandlers } from './ipc/agentChatHandlers'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
+import { createApprovalGate, dbSettings } from './mcp/approvalGate'
+import { createUiContextStore } from './mcp/uiContext'
+import { isWebUrl } from './utils/webUrl'
 import { createJobTracker } from './mcp/jobTracker'
 import { createAgentActivity } from './mcp/agentActivity'
 import { createThumbnailPreviewer } from './mcp/thumbnailPreviews'
@@ -85,7 +90,7 @@ function createWindow(): BrowserWindow {
   }
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (isWebUrl(details.url)) shell.openExternal(details.url)
     return { action: 'deny' }
   })
 
@@ -160,13 +165,14 @@ app.whenReady().then(() => {
 
   // 에이전트(내장 MCP 서버, ftpb)는 GUI와 같은 연결·전송 큐·파일 작업·썸네일 캐시를 쓴다(기본 꺼짐).
   // 도구마다 대상 연결을 고른다(server 인자, 마지막 사용 연결, 유일한 연결 — multi-connection MC18).
+  // macOS에서 다시 만든 창도 받는다
+  const broadcast = (channel: string, payload: unknown): void => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.webContents.isDestroyed()) w.webContents.send(channel, payload)
+    }
+  }
   const activity = createAgentActivity(
-    (event) => {
-      // macOS에서 다시 만든 창도 받는다
-      for (const w of BrowserWindow.getAllWindows()) {
-        if (!w.webContents.isDestroyed()) w.webContents.send('agent:activity', event)
-      }
-    },
+    (event) => broadcast('agent:activity', event),
     hub,
     operationManager
   )
@@ -182,21 +188,71 @@ app.whenReady().then(() => {
     previews: createThumbnailPreviewer(registry, generator, cacheManager),
     jobs: createJobTracker(hub, operationManager),
     activity,
+    // 접속 토큰이 든 앱 데이터 폴더는 에이전트가 읽지 못한다
+    protectedPaths: [app.getPath('userData')],
+    // 내장 에이전트가 바꿔도 되는 폴더: 고정 폴더 여섯과 사용자가 더한 폴더(`agentChat.allowedRoots`)
+    allowedRoots: () => agentChat.allowedRoots(),
     onSession: (event) => {
       if (!win.isDestroyed()) win.webContents.send('agent:session', event)
     }
   }
-  const mcp = new McpService(db, () => createMcpToolServer(agentDeps), undefined, {
-    userDataDir: app.getPath('userData'),
-    version: app.getVersion()
+  // 내장 에이전트(단계 3)의 호출은 확인 게이트를 거치고, 외부 에이전트 호출은 지금처럼 그대로 실행한다(B13).
+  const approvalGate = createApprovalGate(dbSettings(db))
+  const uiContext = createUiContextStore((dir) => localFs.wasListed(dir))
+  registry.on('connectionStatus', (state: { server: string; status: string }) => {
+    if (state.status !== 'connected') approvalGate.dropServer(state.server)
   })
+  const mcp = new McpService(
+    db,
+    (audience) =>
+      createMcpToolServer(
+        audience === 'builtin'
+          ? { ...agentDeps, audience, gate: approvalGate, uiContext }
+          : agentDeps
+      ),
+    undefined,
+    { userDataDir: app.getPath('userData'), version: app.getVersion() }
+  )
   registerMcpHandlers(
     mcp,
     buildCliCommand(process.platform, process.execPath, bundledCliPath(__dirname))
   )
   registerAgentHandlers(activity)
   void mcp.init()
-  app.on('will-quit', () => void mcp.stop())
+  // 내장 에이전트 구동기(단계 3)와 그 IPC(단계 4a). 한 번에 하나의 대화만 연다.
+  const agentService = createAgentService({
+    userDataDir: app.getPath('userData'),
+    acquireMcp: () => mcp.acquireBuiltin(),
+    activity,
+    gate: approvalGate,
+    onEvent: (provider, event) => agentChat.onEvent(provider, event)
+  })
+  const agentChat = registerAgentChatHandlers({
+    service: agentService,
+    gate: approvalGate,
+    uiContext,
+    settings: dbSettings(db),
+    defaultFolders: () =>
+      (['documents', 'downloads', 'desktop', 'pictures', 'videos', 'music'] as const).flatMap(
+        (name) => {
+          try {
+            return [app.getPath(name)]
+          } catch {
+            return []
+          }
+        }
+      ),
+    protectedPaths: [app.getPath('userData')],
+    broadcast
+  })
+  // 창을 닫으면(처음 창과 macOS에서 다시 만든 창 모두) 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가
+  // `agent:state`와 `agent:approval-pending`으로 다시 그린다.
+  endChatWhenWindowCloses(app, BrowserWindow.getAllWindows(), agentChat.end)
+  app.on('will-quit', () => {
+    agentChat.dispose()
+    agentService.dispose()
+    void mcp.stop()
+  })
 
   const automaticUpdateSupported = isAutomaticUpdateSupported({
     isPackaged: app.isPackaged,

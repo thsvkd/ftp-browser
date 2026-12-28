@@ -5,7 +5,7 @@
 /*
  * Shelf 토큰(랩 V2). 컴포넌트는 `bg-[var(--sf)]`처럼 쓴다. 테마는 OS를 따른다(H3).
  * --bg 창 바탕 · --sf 면 · --sb 사이드바 · --bd/--bd2 테두리 · --tx 글자 · --mu 흐린 글자 · --hv 올림
- * --sh/--shw/--shx/--shink 선반 · --dg/--dgw 위험 · --ok 성공
+ * --sh/--shw/--shx/--shink 선반 · --dg/--dgw 위험(--dgx는 --dg 바탕 위의 글자) · --ok 성공
  * --sk/--sk2 스켈레톤 · --tile 타일 바탕 · --local 내 PC 배지 · --ac/--acw/--acx 강조
  */
 :root {
@@ -21,8 +21,9 @@
   --shw: #fdf1dc;
   --shx: #7a4a00;
   --shink: #2a1b00;
-  --dg: #c93a30;
+  --dg: #b8332a;
   --dgw: #fce9e7;
+  --dgx: #ffffff;
   --ok: #1b8a50;
   --sk: #e7ecea;
   --sk2: #f6f8f7;
@@ -63,6 +64,7 @@
     --shink: #231600;
     --dg: #f2766d;
     --dgw: #3a1c1a;
+    --dgx: #1a0807;
     --ok: #3ccb7f;
     --sk: #1c2423;
     --sk2: #252f2e;
@@ -492,8 +494,20 @@ main[data-region='content']:has(+ div > #rail-pane[data-collapsed='true']) {
     opacity: 0.6;
   }
 }
+/* 승인을 기다리는 카드 영역(builtin-agent B11): 맥동으로 눈에 띄게 한다. 움직임을 줄인 설정에서는 정지한 테두리만 남는다 */
+.agent-pulse {
+  animation: agent-pulse 1.8s ease-in-out infinite;
+}
+@keyframes agent-pulse {
+  50% {
+    box-shadow: inset 0 3px 0 0 var(--dg);
+  }
+}
 
 @media (prefers-reduced-motion: reduce) {
+  .agent-pulse {
+    animation: none;
+  }
   .side-pane[data-animate='true'] {
     transition: none;
   }

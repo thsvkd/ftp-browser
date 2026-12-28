@@ -1167,7 +1167,9 @@ function TabExplorer({
               <span
                 className={cn(
                   'pop flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold shadow-lg',
-                  paneDrop.valid ? 'bg-[var(--ac)] text-[var(--acx)]' : 'bg-[var(--dg)] text-white'
+                  paneDrop.valid
+                    ? 'bg-[var(--ac)] text-[var(--acx)]'
+                    : 'bg-[var(--dg)] text-[var(--dgx)]'
                 )}
               >
                 {paneDrop.valid

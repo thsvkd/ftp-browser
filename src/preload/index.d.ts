@@ -59,6 +59,25 @@ type InvokeChannel =
   | 'mcp:regenerateToken'
   | 'agent:stop'
   | 'agent:getActivity'
+  | 'agent:status'
+  | 'agent:login'
+  | 'agent:login-cancel'
+  | 'agent:logout'
+  | 'agent:start'
+  | 'agent:send'
+  | 'agent:cancel'
+  | 'agent:end'
+  | 'agent:state'
+  | 'agent:approval-respond'
+  | 'agent:approval-pending'
+  | 'agent:grants'
+  | 'agent:revoke-grant'
+  | 'agent:policy'
+  | 'agent:set-preset'
+  | 'agent:set-override'
+  | 'agent:allowed-folders'
+  | 'agent:set-allowed-folders'
+  | 'agent:ui-context'
 
 type EventChannel =
   | 'ftp:connectionStatus'
@@ -73,6 +92,9 @@ type EventChannel =
   | 'ftp:remoteChanged'
   | 'agent:session'
   | 'agent:activity'
+  | 'agent:runner-event'
+  | 'agent:login-output'
+  | 'agent:approval'
 
 interface FtpBrowserAPI {
   invoke: <T>(channel: InvokeChannel, ...args: unknown[]) => Promise<T>

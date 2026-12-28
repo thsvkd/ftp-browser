@@ -5,9 +5,29 @@ import { app } from 'electron'
 import { isImageFile } from '@shared/constants'
 import type { LocalFileEntry, LocalListResult } from '@shared/types/local'
 
+/** 같은 폴더인지 비교하는 키: Windows·macOS 파일 시스템은 기본으로 대소문자를 가리지 않는다 */
+const listedKey = (dirPath: string): string => {
+  const full = path.resolve(dirPath)
+  return process.platform === 'win32' || process.platform === 'darwin' ? full.toLowerCase() : full
+}
+/** 기억하는 폴더 수(오래된 것부터 잊는다) */
+const MAX_LISTED = 200
+
 export class LocalFileSystem {
+  /** 목록을 실제로 읽어 낸 폴더들. 내장 에이전트의 허용 폴더(탭 폴더)가 이 안에 든 것만 믿는다(B19). */
+  private readonly listed = new Set<string>()
+
+  /** 이 폴더를 방금 `list`로 연 적이 있는가 */
+  wasListed(dirPath: string): boolean {
+    return this.listed.has(listedKey(dirPath))
+  }
+
   async list(dirPath: string): Promise<LocalListResult> {
     const dirents = await fs.readdir(dirPath, { withFileTypes: true })
+    const key = listedKey(dirPath)
+    this.listed.delete(key)
+    this.listed.add(key)
+    if (this.listed.size > MAX_LISTED) this.listed.delete(this.listed.values().next().value!)
     const entries: LocalFileEntry[] = []
 
     for (const dirent of dirents) {

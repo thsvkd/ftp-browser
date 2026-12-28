@@ -17,8 +17,8 @@ import {
 import { BatchIcon, ICON_BTN, ProgressBar } from './activityUi'
 
 /**
- * 전송 패널(P1~P3): 오른쪽 아래에 뜨는 진행 상황. 새 보내기가 시작되면 펼친 채로 열리고, 모두 끝나도
- * 완료 요약으로 남아 사람이 닫을 때까지 있다. 파일 작업(복사·이동·삭제)은 보이지 않는다.
+ * 전송 패널(P1~P3): 내용 영역의 오른쪽 아래에 뜨는 진행 상황이다. 오른쪽 레일(에이전트 패널의 승인 카드)은 덮지 않는다.
+ * 새 보내기가 시작되면 펼친 채로 열리고, 모두 끝나도 완료 요약으로 남아 사람이 닫을 때까지 있다. 파일 작업(복사·이동·삭제)은 보이지 않는다.
  * 어떤 행을 보일지는 스토어의 `panel`이 정한다(P2). 여기서는 그리기만 한다.
  */
 export function TransferPanel(): React.JSX.Element | null {
@@ -80,7 +80,7 @@ export function TransferPanel(): React.JSX.Element | null {
       ref={regionRef}
       role="region"
       aria-label={t('transferPanel.title')}
-      className="rise fixed bottom-12 right-4 z-[45] w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl border border-[var(--bd)] bg-[var(--sf)] text-[var(--tx)]"
+      className="rise absolute bottom-4 right-4 z-[45] w-[360px] max-w-[calc(100%-32px)] overflow-hidden rounded-2xl border border-[var(--bd)] bg-[var(--sf)] text-[var(--tx)]"
       style={{ boxShadow: 'var(--shadow)' }}
     >
       <div className="pl-4 pr-2 pt-1.5">

@@ -18,6 +18,10 @@ files:
   - out/**
   - resources/**
   - package.json
+  # 내장 에이전트 어댑터(@agentclientprotocol/*)가 딸려 오는 플랫폼별 claude·codex 바이너리(각 300MB 이상)는 싣지 않는다.
+  # 앱은 사용자가 설치한 CLI를 쓴다(builtin-agent B3).
+  - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**/*}'
+  - '!**/node_modules/@openai/codex-*{,/**/*}'
 asarUnpack:
   - resources/**
   # ftpb CLI(agent-access K6). 설정의 CLI 명령이 `ELECTRON_RUN_AS_NODE=1 <앱> <이 파일>`로 실행하므로 실제 파일이어야 한다.
@@ -58,6 +62,8 @@ mac:
     - package.json
     - '!**/node_modules/koffi{,/**/*}'
     - '!**/node_modules/@koromix{,/**/*}'
+    - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**/*}'
+    - '!**/node_modules/@openai/codex-*{,/**/*}'
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     - NSCameraUsageDescription: Application requests access to the device's camera.
@@ -75,6 +81,8 @@ linux:
     - package.json
     - '!**/node_modules/koffi{,/**/*}'
     - '!**/node_modules/@koromix{,/**/*}'
+    - '!**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**/*}'
+    - '!**/node_modules/@openai/codex-*{,/**/*}'
   target:
     - AppImage
     - snap

@@ -7,6 +7,8 @@ export interface ConfirmRequest {
   message?: string
   confirmLabel: string
   destructive?: boolean
+  /** 처음 포커스를 취소에 둔다: Enter를 두 번 눌러 위험한 설정이 켜지지 않게 한다 */
+  focusCancel?: boolean
   resolve: (confirmed: boolean) => void
 }
 

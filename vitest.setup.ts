@@ -5,6 +5,18 @@
  * 그 테스트들이 matcher를 쓰지 않으면 아무 영향이 없다.
  */
 import '@testing-library/jest-dom/vitest'
+import { mkdirSync } from 'fs'
+import { resolve } from 'path'
+
+/**
+ * Windows의 임시 폴더는 `AppData` 아래이고, 로컬 경로 정책(`localPolicy.ts`)은 `AppData`를 통째로 막는다.
+ * 실제 파일로 정책을 시험하는 테스트가 작업 폴더부터 거절당하므로 임시 폴더를 저장소 안으로 옮긴다.
+ */
+if (process.platform === 'win32') {
+  const dir = resolve('node_modules/.tmp')
+  mkdirSync(dir, { recursive: true })
+  process.env.TEMP = process.env.TMP = dir
+}
 
 /**
  * Node 22는 `--localstorage-file` 없이 실행하면 전역 `localStorage` 바인딩을 값이

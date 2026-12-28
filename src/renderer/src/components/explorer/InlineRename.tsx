@@ -76,7 +76,7 @@ export function InlineRename({
           ref={warnRef}
           id={warnId}
           role="alert"
-          className="pointer-events-none absolute inset-x-0 top-full z-20 mt-1 min-w-[5rem] break-keep rounded-md [overflow-wrap:anywhere] bg-[var(--dg)] px-2 py-1 text-[11px] font-semibold leading-4 text-white shadow-md"
+          className="pointer-events-none absolute inset-x-0 top-full z-20 mt-1 min-w-[5rem] break-keep rounded-md [overflow-wrap:anywhere] bg-[var(--dg)] px-2 py-1 text-[11px] font-semibold leading-4 text-[var(--dgx)] shadow-md"
         >
           {t('name.taken')}
         </span>

@@ -142,3 +142,55 @@ describe('file category filter messages', () => {
     }
   })
 })
+
+describe('built-in agent messages', () => {
+  const agentKeys = Object.keys(en).filter((id) => id.startsWith('agent.'))
+  // 제품과 명령어 이름, 그리고 영어와 철자가 같은 단어(Agent, Server, Conversation, 이탈리아어의 File)는 번역해도 같다.
+  const SAME_AS_ENGLISH =
+    /^(agent\.provider\.|agent\.installHint\.|agent\.(unknownClient|title|reply|messages|approval\.(server|kindFile))$)/
+
+  it('has every agent.* key in every locale, with the same placeholders', () => {
+    // covers: Test-1430
+    expect(agentKeys.length).toBeGreaterThan(100)
+    for (const { code } of LOCALES) {
+      const m = MESSAGES[code] as Record<string, string | undefined>
+      for (const key of agentKeys.filter((id) => !/_(one|few|many|other)$/.test(id))) {
+        expect(m[key], `${code} ${key}`).toBeTypeOf('string')
+        expect(m[key]!.trim(), `${code} ${key}`).not.toBe('')
+        expect(placeholders(m[key]!), `${code} ${key}`).toEqual(
+          placeholders(en[key as keyof typeof en])
+        )
+      }
+      // 복수형은 로케일마다 필요한 범주가 다르므로 other는 모두, 나머지는 영어와 같은 범주를 본다.
+      expect(m['agent.approval.waiting_other'], code).toBeTypeOf('string')
+      expect(placeholders(m['agent.approval.waiting_other']!), code).toEqual(['count'])
+    }
+  })
+
+  it('does not leave English text in the other locales', () => {
+    // covers: Test-1430
+    for (const { code } of LOCALES) {
+      if (code === 'en') continue
+      const m = MESSAGES[code] as Record<string, string | undefined>
+      const same = agentKeys.filter(
+        (id) => m[id] === en[id as keyof typeof en] && !SAME_AS_ENGLISH.test(id)
+      )
+      expect(same, code).toEqual([])
+    }
+  })
+
+  it('never lets an agent.* key fall back to its own name on screen', () => {
+    // covers: Test-1430
+    for (const { code } of LOCALES) {
+      for (const key of agentKeys) {
+        const text = translate(code, key as never, {
+          count: 2,
+          provider: 'X',
+          path: '/p',
+          server: 's'
+        })
+        expect(text, `${code} ${key}`).not.toMatch(/^agent\./)
+      }
+    }
+  })
+})

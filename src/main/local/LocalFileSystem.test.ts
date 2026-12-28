@@ -49,6 +49,38 @@ describe('LocalFileSystem', () => {
     })
   })
 
+  describe('wasListed', () => {
+    // covers: Test-1580
+    it('remembers only the folders that list() opened, ignoring letter case on macOS and Windows', async () => {
+      await fs.mkdir(path.join(tmpDir, 'Opened'))
+      await fs.mkdir(path.join(tmpDir, 'other'))
+      await localFs.list(path.join(tmpDir, 'Opened'))
+      expect(localFs.wasListed(path.join(tmpDir, 'Opened'))).toBe(true)
+      expect(localFs.wasListed(path.join(tmpDir, 'Opened') + path.sep)).toBe(true)
+      expect(localFs.wasListed(path.join(tmpDir, 'other'))).toBe(false)
+      expect(localFs.wasListed(tmpDir)).toBe(false)
+      const foldsCase = process.platform === 'win32' || process.platform === 'darwin'
+      expect(localFs.wasListed(path.join(tmpDir, 'OPENED'))).toBe(foldsCase)
+      // 읽지 못한 폴더는 연 것이 아니다
+      await expect(localFs.list(path.join(tmpDir, 'missing'))).rejects.toThrow()
+      expect(localFs.wasListed(path.join(tmpDir, 'missing'))).toBe(false)
+    })
+
+    // covers: Test-1580
+    it('forgets the oldest folders past its limit', async () => {
+      const first = path.join(tmpDir, 'd0')
+      await fs.mkdir(first)
+      await localFs.list(first)
+      for (let i = 1; i <= 200; i++) {
+        const dir = path.join(tmpDir, `d${i}`)
+        await fs.mkdir(dir)
+        await localFs.list(dir)
+      }
+      expect(localFs.wasListed(first)).toBe(false)
+      expect(localFs.wasListed(path.join(tmpDir, 'd200'))).toBe(true)
+    })
+  })
+
   describe('collectFiles', () => {
     it('recursively collects files with paths relative to the root and their sizes', async () => {
       await fs.writeFile(path.join(tmpDir, 'a.txt'), 'aa') // 2 bytes
