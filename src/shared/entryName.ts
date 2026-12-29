@@ -71,6 +71,38 @@ export function toLocalFileName(remoteName: string, platform: string): string | 
 }
 
 /**
+ * The form under which a local file system treats two names as the same file.
+ * Windows and macOS ignore case by default. macOS also ignores the Unicode
+ * form (`é` as one character or as `e` + accent, Korean syllables or jamo);
+ * Windows and Linux keep those apart.
+ */
+export function localNameKey(name: string, platform: string): string {
+  if (platform === 'darwin') return name.normalize('NFC').toLowerCase()
+  return platform === 'win32' ? name.toLowerCase() : name
+}
+
+/**
+ * Hands out names not used in one folder. `names` are taken already, and so is
+ * every name handed out: `a.txt`, then `a (1).txt`, `a (2).txt` and so on.
+ */
+export function freeNames(names: Iterable<string>, platform: string): (name: string) => string {
+  const taken = new Set<string>()
+  for (const n of names) taken.add(localNameKey(n, platform))
+  return (name) => {
+    // 앞의 점은 확장자가 아니다(`.bashrc`).
+    const dot = name.lastIndexOf('.')
+    const stem = dot > 0 ? name.slice(0, dot) : name
+    const ext = dot > 0 ? name.slice(dot) : ''
+    let candidate = name
+    for (let n = 1; taken.has(localNameKey(candidate, platform)); n++) {
+      candidate = `${stem} (${n})${ext}`
+    }
+    taken.add(localNameKey(candidate, platform))
+    return candidate
+  }
+}
+
+/**
  * Make sanitised names unique within one batch, keeping their order. The
  * first occurrence of a name keeps it; later repeats are numbered before the
  * extension (`a_b (1)`, `x_y (1).txt`), skipping every name the batch already
@@ -78,30 +110,17 @@ export function toLocalFileName(remoteName: string, platform: string): string | 
  * not depend on the order of names that do not collide.
  *
  * Sanitised names can collide (`a:b` and `a_b` both become `a_b` on Windows),
- * and the later download would silently overwrite the earlier one. Windows
- * and macOS file systems compare names case-insensitively by default, so the
- * comparison does too there.
+ * and the later download would silently overwrite the earlier one. Names are
+ * compared like the local file system does ({@link localNameKey}).
  */
 export function uniqueLocalNames(names: readonly string[], platform: string): string[] {
-  const ignoreCase = platform === 'win32' || platform === 'darwin'
-  const key = (n: string): string => (ignoreCase ? n.toLowerCase() : n)
-  // 1차: 모든 이름을 먼저 잡아 둔다. 번호 붙인 이름이 뒤에 오는 실제 이름을 빼앗지 않게 한다.
-  const reserved = new Set(names.map(key))
-  const used = new Set<string>()
+  // 모든 이름을 먼저 잡아 둔다. 번호 붙인 이름이 뒤에 오는 실제 이름을 빼앗지 않게 한다.
+  const free = freeNames(names, platform)
+  const seen = new Set<string>()
   return names.map((name) => {
-    if (!used.has(key(name))) {
-      used.add(key(name))
-      return name
-    }
-    // 2차: 두 번째부터의 중복만 번호를 붙인다. 앞의 점은 확장자가 아니다(`.bashrc`).
-    const dot = name.lastIndexOf('.')
-    const stem = dot > 0 ? name.slice(0, dot) : name
-    const ext = dot > 0 ? name.slice(dot) : ''
-    let candidate = name
-    for (let n = 1; reserved.has(key(candidate)) || used.has(key(candidate)); n++) {
-      candidate = `${stem} (${n})${ext}`
-    }
-    used.add(key(candidate))
-    return candidate
+    const key = localNameKey(name, platform)
+    if (seen.has(key)) return free(name)
+    seen.add(key)
+    return name
   })
 }

@@ -1312,6 +1312,28 @@ describe('TransferQueue', () => {
       vi.mocked(console.warn).mockRestore()
     })
 
+    it('should remove the file an earlier attempt opened when the user cancels during the retry wait', async () => {
+      // covers: Test-1658
+      const open: boolean[] = [true, false]
+      mockDownload(async (_r, _l, _p, _c, _claim, onOpen) => {
+        if (open.shift()) onOpen!()
+        throw reset()
+      })
+      const cut = queue.enqueue('download', '/local/a.jpg', '/remote/a.jpg', 'a.jpg', 10)
+      await settle()
+      expect(queue.getAll()[0]).toMatchObject({ status: 'pending', retryCount: 1 })
+      queue.cancel(cut)
+      expect(queue.getAll()[0].status).toBe('cancelled')
+      expect(unlink).toHaveBeenCalledExactlyOnceWith('/local/a.jpg')
+
+      // 파일을 연 적이 없으면 그 자리에 있던 사용자 파일이므로 두어야 한다
+      const untouched = queue.enqueue('download', '/local/b.jpg', '/remote/b.jpg', 'b.jpg', 10)
+      await settle()
+      expect(queue.getAll()[1].status).toBe('pending')
+      queue.cancel(untouched)
+      expect(unlink).toHaveBeenCalledTimes(1)
+    })
+
     it('should remove the file an earlier attempt opened when the job fails through the login failure chain', async () => {
       // covers: Test-1183
       vi.spyOn(console, 'warn').mockImplementation(() => {})

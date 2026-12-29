@@ -273,7 +273,7 @@ export class ThumbnailQueue {
         // 직렬화하여 "Client is closed because user launched task while another one
         // is still running" 충돌을 방지한다.
         buffer = await this.ftpManager.runOnMainClient((client) =>
-          this.downloadFileNoTimeout(client, item.remotePath)
+          this.downloadFile(client, item.remotePath)
         )
       }
       if (generation !== this.generation) return
@@ -324,41 +324,43 @@ export class ThumbnailQueue {
    * stuck된 task를 강제 종료해야 한다 (별도 연결이라 다른 task에 영향 없음).
    */
   private async downloadFileWithTimeout(client: Client, remotePath: string): Promise<Buffer> {
-    const chunks: Buffer[] = []
-    const writable = new Writable({
-      write(chunk: Buffer, _encoding, callback) {
-        chunks.push(chunk)
-        callback()
-      }
-    })
-
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error('Download timeout')), DOWNLOAD_TIMEOUT_MS)
     })
 
     try {
-      await Promise.race([client.downloadTo(writable, remotePath), timeoutPromise])
-      return Buffer.concat(chunks)
+      return await Promise.race([this.downloadFile(client, remotePath), timeoutPromise])
     } finally {
       clearTimeout(timer)
     }
   }
 
   /**
-   * 메인 클라이언트 전용 다운로드. Promise.race timeout을 쓰면 timeout이 win한 뒤에도
+   * 파일을 메모리로 받는다. 목록의 크기와 달리 끝없이 보내는 서버가 메모리를 채우지 못하게 한도에서 멈추고 연결을
+   * 닫는다(끊은 전송의 뒤늦은 응답이 다음 명령의 응답으로 읽힌다).
+   *
+   * 메인 클라이언트는 이것을 바로 쓴다. Promise.race timeout을 쓰면 timeout이 win한 뒤에도
    * underlying FTP task가 계속 돌아가 다음 runOnMainClient task와 충돌하므로 사용 금지.
    * basic-ftp Client 자체의 30s timeout(CLIENT_TIMEOUT_MS)에 위임한다.
    */
-  private async downloadFileNoTimeout(client: Client, remotePath: string): Promise<Buffer> {
+  private async downloadFile(client: Client, remotePath: string): Promise<Buffer> {
     const chunks: Buffer[] = []
+    let received = 0
     const writable = new Writable({
       write(chunk: Buffer, _encoding, callback) {
+        received += chunk.length
+        if (received > MAX_IMAGE_SIZE_BYTES) return callback(new Error('The image is too large.'))
         chunks.push(chunk)
         callback()
       }
     })
-    await client.downloadTo(writable, remotePath)
+    try {
+      await client.downloadTo(writable, remotePath)
+    } catch (err) {
+      if (received > MAX_IMAGE_SIZE_BYTES) client.close()
+      throw err
+    }
     return Buffer.concat(chunks)
   }
 }

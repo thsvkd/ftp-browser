@@ -264,6 +264,8 @@ export class TransferQueue extends EventEmitter {
       // 대기 항목은 꺼낼 때 건너뛴다. 클라이언트를 기다리던 중이면 run()이 확인하고 반납한다.
       job.status = 'cancelled'
       this.markDirty(job)
+      // 재시도를 기다리던 다운로드는 앞 시도가 연 잘린 파일을 남긴다. 연 적이 없으면 그 자리의 파일은 사용자의 것이다.
+      if (job.direction === 'download' && this.opened.has(job)) void this.removePartial(job)
       return
     }
     // 메인 클라이언트로 도는 작업(lease 없음)은 닫으면 연결 끊김으로 보이므로 무시한다.

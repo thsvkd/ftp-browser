@@ -271,6 +271,16 @@ export class FtpFileOperations {
   }
 
   /**
+   * 새 폴더 하나를 만든다(부모는 이미 있다). `mkdir`과 달리 서버의 거절을 그대로 던진다: 뒤따르는 업로드가 없어
+   * 삼킨 거절을 알릴 곳이 없다.
+   */
+  async createFolder(remotePath: string): Promise<void> {
+    assertCommandSafe(remotePath)
+    await this.manager.runOnMainClient((client) => client.send(`MKD ${remotePath}`))
+    this.manager.emit('mutation', { kind: 'mkdir', remotePath })
+  }
+
+  /**
    * 원격 파일 전체를 메모리로 읽는다(에이전트의 텍스트 읽기). `maxBytes`를 넘기면 받던 것을 멈추고 `code`가
    * `READ_LIMIT`인 오류를 던진다. 받던 전송을 끊은 연결은 서버의 뒤늦은 226·426 응답이 다음 명령의 응답으로 읽혀
    * 어긋나므로 연결을 닫는다: 다음 작업은 `runOnMainClient`가 새로 로그인한 연결에서 한다.
