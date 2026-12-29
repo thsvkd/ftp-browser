@@ -293,6 +293,8 @@ export function createAcpRunner(deps: RunnerDeps): {
   const promptOf = (text: string, context?: string | null): ContentBlock[] =>
     [context, text].flatMap((t) => (t ? [{ type: 'text', text: t }] : []))
 
+  /** `starting`을 알렸고 아직 `ready`나 `stopped`를 알리지 않았다 */
+  let opening = false
   const teardown = (): void => {
     const c = conn
     const p = child
@@ -310,7 +312,9 @@ export function createAcpRunner(deps: RunnerDeps): {
     abortTurn?.(new Error('The agent stopped.'))
     // 끝난 턴의 승인 카드가 남지 않게 한다(어댑터가 남긴 자식이 연결을 붙들고 있을 수 있다)
     if (turnOpen) deps.onDead()
-    if (p) onEvent({ type: 'state', state: 'stopped' })
+    // 프로세스를 띄우기 전에 실패해도 알린다: "여는 중"에 멈춰 있지 않게 한다
+    if (p || opening) onEvent({ type: 'state', state: 'stopped' })
+    opening = false
   }
   const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
     new Promise((resolve, reject) => {
@@ -347,6 +351,7 @@ export function createAcpRunner(deps: RunnerDeps): {
     if (loginState !== 'logged-in') {
       return { ok: false, code: 'START_FAILED', message: `Could not confirm the ${cliName} login.` }
     }
+    opening = true
     onEvent({ type: 'state', state: 'starting' })
     try {
       const launch = buildLaunch(provider, cli, deps.userDataDir)
@@ -456,6 +461,7 @@ export function createAcpRunner(deps: RunnerDeps): {
           await applyOption(kind, want).catch(() => undefined)
       }
       if (conn !== connection) return startFailed()
+      opening = false
       onEvent({ type: 'state', state: 'ready' })
       return { ok: true }
     } catch (e) {

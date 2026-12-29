@@ -211,8 +211,8 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   is bound to that one window, so never create a second one). The spec's B20 tables are the channel list (19 channels;
   `agent:logout` came with 4b) plus `agent:steer` and `agent:set-option` from `docs/handoff/agent-experience.md`. Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
 - Built-in agent experience (spec `docs/handoff/agent-experience.md`, Test-1670–1691): every message goes
-  out with an `<ui-context>` block (`uiContext.ts`), a message sent during a reply is steered into the turn
-  (`AcpRunner.steer`; if the turn does not take it, the store queues it and sends it when the turn ends),
+  out with an `<ui-context>` block of the moment it was written (`uiContext.ts`; the store passes it along), a message sent during a reply is steered into the turn
+  (`AcpRunner.steer`; if the turn does not take it, the store queues it and sends it when the turn ends; Stop returns whatever the model has not read to the input),
   and the model/effort come from the adapter's config options (`mode` is never shown or set). The chat log is a
   pure reducer (`lib/agentTranscript.ts`), Markdown is parsed to a tree (`lib/agentText.ts`) and drawn by
   `AgentMarkdown`; the conversation opens as soon as the panel shows and the user is signed in (`warmUp`).

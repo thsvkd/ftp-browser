@@ -168,6 +168,50 @@ describe('opening the conversation early', () => {
   })
 })
 
+describe('switching the provider of an open panel', () => {
+  it('never opens the old provider again, so the next message goes to the chosen one', async () => {
+    // covers: Test-1682
+    let active: unknown = null
+    const sent: unknown[] = []
+    api = stubAgentApi({
+      'agent:status': READY,
+      'agent:start': async (p: unknown) => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        active = p
+        return { ok: true }
+      },
+      'agent:state': () => ({ provider: active, state: active ? 'ready' : null, running: false }),
+      'agent:end': () => void (active = null),
+      'agent:send': (text: unknown) => {
+        sent.push([active, text])
+        return { ok: true }
+      }
+    })
+    open({ chat: { provider: null, state: null, running: false } })
+    draw()
+    await waitFor(() => expect(useAgentStore.getState().chat.state).toBe('ready'))
+    fireEvent.change(screen.getByRole('combobox', { name: en['agent.providerLabel'] }), {
+      target: { value: 'codex' }
+    })
+    await waitFor(() => expect(api.calls('agent:start')).toEqual([['claude'], ['codex']]))
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    fireEvent.change(box, { target: { value: 'hi' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(sent).toEqual([['codex', 'hi']]))
+    expect(api.calls('agent:start')).toHaveLength(2)
+  })
+
+  it('opens again when the user returns to the input after the agent stopped', async () => {
+    // covers: Test-1682
+    open({ chat: { provider: 'claude', state: 'stopped', running: false } })
+    draw()
+    await act(async () => undefined)
+    expect(api.calls('agent:start')).toEqual([])
+    fireEvent.focus(screen.getByRole('textbox', { name: en['agent.input'] }))
+    await waitFor(() => expect(api.calls('agent:start')).toEqual([['claude']]))
+  })
+})
+
 describe('composer', () => {
   it('sends on Enter (not Shift+Enter, not while composing), and Send is off for an empty box', async () => {
     // covers: Test-1587
@@ -180,9 +224,9 @@ describe('composer', () => {
     fireEvent.change(box, { target: { value: 'hello' } })
     fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
     fireEvent.keyDown(box, { key: 'Enter', isComposing: true })
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
     fireEvent.keyDown(box, { key: 'Enter' })
-    await waitFor(() => expect(api.calls('agent:send')).toEqual([['hello']]))
+    await waitFor(() => expect(api.texts('agent:send')).toEqual([['hello']]))
     expect((box as HTMLTextAreaElement).value).toBe('')
   })
 
@@ -207,7 +251,7 @@ describe('composer', () => {
     )
     fireEvent.change(box, { target: { value: 'wait, one more thing' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    await waitFor(() => expect(api.calls('agent:send')).toEqual([['wait, one more thing']]))
+    await waitFor(() => expect(api.texts('agent:send')).toEqual([['wait, one more thing']]))
     expect(api.calls('agent:approval-respond')).toEqual([])
 
     // Esc는 포커스만 "거부"로 옮긴다. 이어지는 Enter는 거부를 누르고 허용이 눌리는 일은 없다
@@ -244,18 +288,23 @@ describe('composer', () => {
     expect(box.getAttribute('placeholder')).toBe(en['agent.steerPlaceholder'])
     expect(screen.queryByRole('button', { name: en['agent.send'] })).toBeNull()
     expect(screen.queryByRole('button', { name: en['agent.steer'] })).toBeNull()
+    // 누른 단추가 사라져도 포커스는 입력창에 남는다
     fireEvent.click(screen.getByRole('button', { name: en['agent.stopTurn'] }))
     expect(api.calls('agent:cancel')).toHaveLength(1)
+    expect(document.activeElement).toBe(box)
+    box.blur()
+    act(() => useAgentStore.setState({ messages: [{ id: 1, kind: 'user', text: 'example' }] }))
+    expect(document.activeElement).toBe(box)
 
     fireEvent.change(box, { target: { value: 'only photos' } })
     expect(screen.getByRole('button', { name: en['agent.stopTurn'] })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: en['agent.steer'] }))
-    await waitFor(() => expect(api.calls('agent:steer')).toEqual([['only photos']]))
+    await waitFor(() => expect(api.texts('agent:steer')).toEqual([['only photos']]))
     expect(document.activeElement).toBe(box)
     // Enter도 같다. 카드가 없을 때의 Esc는 답을 멈춘다
     fireEvent.change(box, { target: { value: 'and videos' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    await waitFor(() => expect(api.calls('agent:steer')).toHaveLength(2))
+    await waitFor(() => expect(api.texts('agent:steer')).toHaveLength(2))
     fireEvent.keyDown(box, { key: 'Escape', isComposing: true })
     expect(api.calls('agent:cancel')).toHaveLength(1)
     fireEvent.keyDown(box, { key: 'Escape' })

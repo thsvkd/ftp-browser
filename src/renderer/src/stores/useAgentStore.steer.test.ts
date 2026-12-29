@@ -8,6 +8,7 @@ import {
   type AgentApi
 } from '@renderer/components/agent/agentTestHarness'
 import { useConfirmStore } from '@renderer/stores/useConfirmStore'
+import { useTabsStore } from '@renderer/stores/useTabsStore'
 import { connectAgentBridge, errorText, useAgentStore } from './useAgentStore'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -78,8 +79,8 @@ describe('a message sent while the agent answers', () => {
     await running()
     run({ type: 'tool', id: 't1', tool: 'search', status: 'in_progress' })
     await store.getState().send('  only the photos  ')
-    expect(api.calls('agent:steer')).toEqual([['only the photos']])
-    expect(api.calls('agent:send')).toEqual([['first']])
+    expect(api.texts('agent:steer')).toEqual([['only the photos']])
+    expect(api.texts('agent:send')).toEqual([['first']])
     expect(lines()).toEqual(['first', 't1', 'only the photos [tool]'])
     run({ type: 'tool', id: 't1', status: 'completed' })
     run({ type: 'text', text: 'Photos only.', messageId: 'm1' })
@@ -99,9 +100,14 @@ describe('a message sent while the agent answers', () => {
       run({ type: 'text', text: 'one', messageId: 'm1' })
       state('ready')
       await settle()
-      expect(lines()).toEqual(['first', 'one', 'two', 'three'])
-      expect(api.calls('agent:send')).toEqual([['first'], ['two\n\nthree']])
+      // 앞의 것이 새 턴을 열고, 나머지는 그 턴에 끼워 넣는다. 또 받지 못하면 그다음 턴이다
+      expect(lines()).toEqual(['first', 'one', 'two', 'three [queued]'])
+      expect(api.texts('agent:send')).toEqual([['first'], ['two']])
       expect(store.getState().chat.running).toBe(true)
+      state('ready')
+      await settle()
+      expect(lines()).toEqual(['first', 'one', 'two', 'three'])
+      expect(api.texts('agent:send')).toEqual([['first'], ['two'], ['three']])
     }
   )
 
@@ -113,7 +119,7 @@ describe('a message sent while the agent answers', () => {
     await settle()
     state('ready')
     await steer.settle({ ok: false, code: 'NOT_DELIVERED' })
-    expect(api.calls('agent:send')).toEqual([['first'], ['two']])
+    expect(api.texts('agent:send')).toEqual([['first'], ['two']])
     expect(lines()).toEqual(['first', 'two'])
   })
 
@@ -128,7 +134,7 @@ describe('a message sent while the agent answers', () => {
     state('ready')
     await settle()
     expect(lines()).toEqual(['first'])
-    expect(api.calls('agent:send')).toEqual([['first']])
+    expect(api.texts('agent:send')).toEqual([['first']])
 
     // 중지한 뒤에 돌아온 거절도 보내지 않는다
     resetAgentStore()
@@ -139,17 +145,61 @@ describe('a message sent while the agent answers', () => {
     state('ready')
     await steer.settle({ ok: false, code: 'NOT_DELIVERED' })
     expect(store.getState().draft).toBe('late')
-    expect(api.calls('agent:send')).toEqual([['first']])
+    expect(api.texts('agent:send')).toEqual([['first']])
   })
 
-  it('comes back to the input when the agent stops or the queued turn cannot start', async () => {
+  it.each([
+    ['refused', { ok: false, code: 'NOT_DELIVERED' }],
+    ['taken but not read yet', { ok: true }]
+  ])('comes back to the input when the agent stops (%s)', async (_name, reply) => {
     // covers: Test-1680
-    await running({ 'agent:steer': { ok: false, code: 'NOT_DELIVERED' } })
+    await running({ 'agent:steer': reply })
+    run({ type: 'tool', id: 't', status: 'in_progress' })
     await store.getState().send('two')
     state('stopped')
     await settle()
     expect(store.getState().draft).toBe('two')
-    expect(api.calls('agent:send')).toEqual([['first']])
+    expect(lines()).toEqual(['first', 't'])
+    expect(api.texts('agent:send')).toEqual([['first']])
+  })
+
+  it('comes back when the user stops the turn that took it, since the adapter drops what it did not read', async () => {
+    // covers: Test-1680
+    await running()
+    run({ type: 'tool', id: 't', status: 'in_progress' })
+    await store.getState().send('only the photos')
+    await store.getState().cancel()
+    state('ready')
+    await settle()
+    expect(store.getState().draft).toBe('only the photos')
+    expect(lines()).toEqual(['first', 't'])
+    expect(api.texts('agent:send')).toEqual([['first']])
+  })
+
+  it('goes with the folder the user was in when writing it, however late it is sent', async () => {
+    // covers: Test-1673
+    const open = (path: string): void =>
+      useTabsStore.setState({ tabs: [], activeId: '' }) ??
+      void useTabsStore.getState().openTab({ side: 'local', path })
+    const folders = (channel: string): unknown[] =>
+      api.calls(channel).map(([, c]) => (c as { active: { path: string } }).active.path)
+    const start = held()
+    await withApi({
+      'agent:start': start.reply,
+      'agent:steer': { ok: false, code: 'NOT_DELIVERED' }
+    })
+    open('/photos')
+    void store.getState().send('how big is this?')
+    await settle()
+    open('/docs')
+    await start.settle({ ok: true })
+    state('running')
+    await store.getState().send('and this?')
+    open('/music')
+    state('ready')
+    await settle()
+    expect(folders('agent:send')).toEqual(['/photos', '/docs'])
+    useTabsStore.setState({ tabs: [], activeId: '' })
   })
 })
 
@@ -178,24 +228,21 @@ describe('opening the conversation ahead of the first message', () => {
     void store.getState().warmUp()
     void store.getState().send('hi')
     await settle()
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
     await start.settle({ ok: true })
     expect(api.calls('agent:start')).toEqual([['claude']])
-    expect(api.calls('agent:send')).toEqual([['hi']])
+    expect(api.texts('agent:send')).toEqual([['hi']])
   })
 
   it('fails quietly and does not try again by itself, while a message tries again and says why', async () => {
     // covers: Test-1682
-    const failed = { provider: 'claude', state: 'stopped', running: false }
-    let reads = 0
     await withApi({
-      'agent:start': { ok: false, code: 'START_FAILED', message: 'boom' },
-      'agent:state': () => (reads++ === 0 ? IDLE : failed)
+      'agent:start': { ok: false, code: 'START_FAILED', message: 'boom' }
     })
     await store.getState().warmUp()
     await store.getState().warmUp()
     expect(api.calls('agent:start')).toHaveLength(1)
-    expect(store.getState()).toMatchObject({ messages: [], chat: failed, warmFailed: true })
+    expect(store.getState()).toMatchObject({ messages: [], chat: IDLE, warmFailed: true })
     await store.getState().send('hi')
     expect(api.calls('agent:start')).toHaveLength(2)
     expect(lines()).toEqual(['hi', errorText('START_FAILED', 'boom')])
@@ -230,7 +277,7 @@ describe('opening the conversation ahead of the first message', () => {
     await store.getState().newConversation()
     await start.settle({ ok: false, code: 'START_FAILED' })
     expect(store.getState()).toMatchObject({ messages: [], chat: IDLE, warmFailed: false })
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
   })
 })
 
@@ -257,5 +304,8 @@ describe('model and effort', () => {
     await store.getState().changeOption('effort', 'low')
     expect(store.getState().chat.options?.[0].value).toBe('high')
     expect(toast.error).toHaveBeenCalledTimes(1)
+    // 끝난 대화에서는 고를 수 없으므로 사라진다
+    state('stopped')
+    expect(store.getState().chat.options).toBeUndefined()
   })
 })

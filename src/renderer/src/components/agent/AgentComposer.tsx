@@ -46,17 +46,20 @@ export function AgentComposer(): React.JSX.Element {
   const t = useT()
   const draft = useAgentStore((s) => s.draft)
   const chat = useAgentStore((s) => s.chat)
-  const { setDraft, send, cancel } = useAgentStore.getState()
+  const { setDraft, send, cancel, warmUp } = useAgentStore.getState()
   const tab = useActiveTab()
   const area = useRef<HTMLTextAreaElement>(null)
   const waiting = useAgentStore((s) => s.approvals.length)
-  const hadCards = useRef(waiting > 0)
-  // 마지막 카드가 닫혀 그 단추가 사라지면 포커스가 갈 곳을 잃는다: 다른 곳에 있던 포커스는 두고 입력창으로 돌려준다
+  const empty = useAgentStore((s) => s.messages.length === 0)
+  const before = useRef({ cards: waiting > 0, empty })
+  // 마지막 카드가 닫히거나 예시 질문을 눌러 그 단추가 사라지면 포커스가 갈 곳을 잃는다: 다른 곳에 있던 포커스는
+  // 두고 입력창으로 돌려준다
   useEffect(() => {
     const lost = !document.activeElement || document.activeElement === document.body
-    if (hadCards.current && waiting === 0 && lost) area.current?.focus()
-    hadCards.current = waiting > 0
-  }, [waiting])
+    const gone = (before.current.cards && waiting === 0) || (before.current.empty && !empty)
+    if (gone && lost) area.current?.focus()
+    before.current = { cards: waiting > 0, empty }
+  }, [waiting, empty])
   const submit = (): void => {
     if (draft.trim()) void send(draft)
   }
@@ -111,6 +114,8 @@ export function AgentComposer(): React.JSX.Element {
           placeholder={t(chat.running ? 'agent.steerPlaceholder' : 'agent.placeholder')}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKeyDown}
+          // 창을 닫았다 열었거나 에이전트가 멈춘 뒤에도 쓰는 동안 미리 연다
+          onFocus={() => void warmUp()}
           className="scroll block max-h-40 min-h-[52px] w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-relaxed [field-sizing:content] placeholder:text-[var(--mu)] focus:outline-none"
         />
         <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
@@ -123,7 +128,10 @@ export function AgentComposer(): React.JSX.Element {
               type="button"
               aria-label={t('agent.stopTurn')}
               title={t('agent.stopTurn')}
-              onClick={() => void cancel()}
+              onClick={() => {
+                void cancel()
+                area.current?.focus()
+              }}
               className={btn('secondary', 'icon', 'h-8 w-8 rounded-full')}
             >
               <Square className="h-3 w-3 fill-current" aria-hidden />

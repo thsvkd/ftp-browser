@@ -1,4 +1,4 @@
-import type { AgentRunnerEvent } from '@shared/types/agent'
+import type { AgentRunnerEvent, AgentUiContext } from '@shared/types/agent'
 
 /**
  * 답하는 중에 보낸 메시지가 아직 모델에 닿지 않은 까닭(agent-experience E7).
@@ -9,7 +9,14 @@ import type { AgentRunnerEvent } from '@shared/types/agent'
 export type Pending = 'queued' | 'text' | 'tool' | 'ready'
 
 export type AgentMessage =
-  | { id: number; kind: 'user'; text: string; pending?: Pending }
+  | {
+      id: number
+      kind: 'user'
+      text: string
+      pending?: Pending
+      /** 이 말을 쓴 때 보고 있던 화면. 나중에 전해져도 "이 폴더"는 그때의 폴더다 */
+      context?: AgentUiContext | null
+    }
   | { id: number; kind: 'agent'; text: string; messageId?: string }
   | { id: number; kind: 'note' | 'rejected'; text: string }
   | {
@@ -24,7 +31,7 @@ export type AgentMessage =
       endedAt?: number
     }
 export type ToolMessage = Extract<AgentMessage, { kind: 'tool' }>
-type UserMessage = Extract<AgentMessage, { kind: 'user' }>
+export type UserMessage = Extract<AgentMessage, { kind: 'user' }>
 
 /** 긴 대화에서 화면이 느려지지 않게: 남기는 메시지 수와 한 메시지의 글자 수 */
 export const MAX_MESSAGES = 2000
@@ -33,7 +40,7 @@ export const MAX_MESSAGE_CHARS = 200_000
 let seq = 0
 export const nextId = (): number => ++seq
 
-const isPending = (m: AgentMessage): m is UserMessage => m.kind === 'user' && !!m.pending
+export const isPending = (m: AgentMessage): m is UserMessage => m.kind === 'user' && !!m.pending
 const steered = (m: AgentMessage): m is UserMessage => isPending(m) && m.pending !== 'queued'
 const settle = (m: AgentMessage): AgentMessage =>
   steered(m) ? { id: m.id, kind: 'user', text: m.text } : m
@@ -83,10 +90,12 @@ export function reduceTranscript(
 ): AgentMessage[] {
   switch (event.type) {
     case 'state':
-      // 턴이 끝났다: 끼워 넣은 메시지는 전해진 것이고, 끝을 알리지 않은 도구는 멈춘 것이다
-      return event.state === 'running' || event.state === 'starting'
-        ? list
-        : cancelTools(list, now).map(settle)
+      if (event.state === 'running' || event.state === 'starting') return list
+      // 끝을 알리지 않은 도구는 멈춘 것이다. 턴이 제대로 끝났으면 끼워 넣은 메시지는 전해졌고, 에이전트가
+      // 멈췄으면 읽었는지 알 수 없으므로 보내지 않은 것으로 돌린다
+      return cancelTools(list, now).map((m) =>
+        event.state === 'ready' ? settle(m) : steered(m) ? { ...m, pending: 'queued' } : m
+      )
     case 'text': {
       const last = list.filter((m) => !isPending(m)).at(-1)
       if (last?.kind === 'agent' && last.messageId === event.messageId)

@@ -124,6 +124,8 @@ describe('parseBlocks', () => {
       `|a\n${' '.repeat(100_000)}`,
       '**a '.repeat(50_000),
       '`'.repeat(100_000),
+      `a${'`'.repeat(64_000)}${'x'.repeat(64_000)}`,
+      '`a``b'.repeat(20_000),
       '_a *b '.repeat(30_000)
     ])
       for (const b of parseBlocks(src)) if (b.type === 'text') parseInline(b.text)
@@ -140,6 +142,12 @@ describe('parseInline', () => {
     ['my_file_name.txt and __init__.py', 'my_file_name.txt and __init__.py'],
     ['2 * 3 * 4 and a*b*c', '2 * 3 * 4 and a*b*c'],
     ['*.jpg,*.png', '*.jpg,*.png'],
+    ['보고서_최종_수정.pdf', '보고서_최종_수정.pdf'],
+    ['отчёт_финал_копия.docx 資料_最新_版.xlsx', 'отчёт_финал_копия.docx 資料_最新_版.xlsx'],
+    ['_draft_.txt /_next_/a a\\_b_\\c', '_draft_.txt /_next_/a a\\_b_\\c'],
+    ['src/**/*.ts, test/**/*.ts', 'src/**/*.ts, test/**/*.ts'],
+    ['/a/*/b/*/c', '/a/*/b/*/c'],
+    ['**/photos** 폴더', '<b>/photos</b> 폴더'],
     ['C:\\Users\\.ssh\\_x', 'C:\\Users\\.ssh\\_x'],
     ['[link](http://a.test) ![x](y) <b>', '[link](http://a.test) ![x](y) <b>'],
     ['**open and `open', '**open and `open']

@@ -106,7 +106,7 @@
 | `agent:login-cancel`        | 없음                                      | `boolean`(취소할 로그인이 있었는가)                 |
 | `agent:logout`              | `provider`                                | `'logged-in'`, `'logged-out'`, `'unknown'`(로그아웃 뒤 다시 읽은 상태) |
 | `agent:start`               | `provider`                                | `AgentStartResult` `{ ok }` 또는 `{ ok: false, code, message }` |
-| `agent:send`                | `text`                                    | `AgentSendResult` `{ ok, stopReason }` 또는 `{ ok: false, code, message }` |
+| `agent:send`                | `text`, `AgentUiContext`나 `null`         | `AgentSendResult` `{ ok, stopReason }` 또는 `{ ok: false, code, message }` |
 | `agent:cancel`              | 없음                                      | `void`                                              |
 | `agent:end`                 | 없음                                      | `void`                                              |
 | `agent:state`               | 없음                                      | `AgentChatState` `{ provider, state, running }`     |

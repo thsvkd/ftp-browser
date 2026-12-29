@@ -4,15 +4,19 @@ import { toast } from 'sonner'
 import { t, type MessageKey } from '@renderer/i18n'
 import { confirmDialog } from '@renderer/stores/useConfirmStore'
 import { useLayoutStore } from '@renderer/stores/useLayoutStore'
+import { useTabsStore } from '@renderer/stores/useTabsStore'
+import { uiContextOf } from '@renderer/hooks/useAgentUiContext'
 import {
   appendMessage,
   cancelTools,
   denyTool,
+  isPending,
   nextId,
   reduceTranscript,
   steerState,
   type AgentMessage,
-  type Pending
+  type Pending,
+  type UserMessage
 } from '@renderer/lib/agentTranscript'
 import type { IpcResult } from '@shared/types/ipc'
 import type {
@@ -100,7 +104,7 @@ interface AgentStore {
   flushQueue: () => Promise<void>
   cancel: () => Promise<void>
   changeOption: (kind: AgentOptionKind, value: string) => Promise<void>
-  newConversation: () => Promise<void>
+  newConversation: (provider?: AgentProvider) => Promise<void>
   /** 답을 main에 전했는가 */
   respond: (id: string, answer: Answer) => Promise<boolean>
   revokeGrant: (id: string) => Promise<void>
@@ -115,12 +119,9 @@ interface AgentStore {
 /** 정책을 바꾼 횟수: 다시 읽은 정책이 그 사이 사용자가 바꾼 정책을 덮지 않게 한다 */
 let policyEpoch = 0
 const note = (text: string): AgentMessage => ({ id: nextId(), kind: 'note', text })
-/** [중지]를 누른 횟수: 그 전에 끼워 넣다가 되돌아온 메시지는 보내지 않고 입력창으로 되돌린다(E6) */
-let stops = 0
 /** 새 대화를 연 횟수: 버린 대화의 늦은 답이 새 대화에 오류를 남기지 않게 한다 */
 let talks = 0
-const isQueued = (m: AgentMessage): m is Extract<AgentMessage, { kind: 'user' }> =>
-  m.kind === 'user' && m.pending === 'queued'
+const isQueued = (m: AgentMessage): m is UserMessage => isPending(m) && m.pending === 'queued'
 const isOpen = ({ state }: AgentChatState): boolean => state === 'ready' || state === 'running'
 
 /** 오류 코드를 사용자 문장으로. 모르는 코드는 일반 문장에 main의 설명을 붙인다. */
@@ -204,57 +205,62 @@ export const useAgentStore = create<AgentStore>()(
         if (opening) return opening
         if (chat.provider === provider && isOpen(chat)) return Promise.resolve({ ok: true })
         // 여는 동안 제공자를 고정한다: 그 사이 선택이 바뀌어도 시작과 전송이 같은 제공자를 향한다
-        const mine: Promise<Opened> = (async () => {
-          const start = await call<AgentStartResult>('agent:start', provider)
-          const result: Opened = start.ok
-            ? start.data
-            : { ok: false, code: 'ERROR', message: start.error }
-          const current = (): boolean => get().opening === mine
-          if (current() && !result.ok) set({ chat: IDLE })
-          if (current() && start.ok) await syncState()
-          if (current()) set({ opening: null, warmFailed: !result.ok })
+        const start = async (): Promise<Opened> => {
+          const r = await call<AgentStartResult>('agent:start', provider)
+          const result: Opened = r.ok ? r.data : { ok: false, code: 'ERROR', message: r.error }
+          // 여는 동안 새 대화를 눌렀으면 이 결과는 버린 대화의 것이다
+          if (get().opening !== mine) return result
+          // 열지 못했으면 대화가 없는 것이다. 다시 여는 것은 다음 메시지나 로그인이다
+          if (!result.ok) set({ chat: IDLE, opening: null, warmFailed: true })
+          else {
+            await syncState()
+            if (get().opening === mine) set({ opening: null, warmFailed: false })
+          }
           return result
-        })()
+        }
+        const mine = start()
         set({ chat: { provider, state: 'starting', running: false }, opening: mine })
         return mine
       }
-      /** 보내지 않은 메시지를 목록에서 빼서 쓰던 글 앞에 되돌린다 */
-      const returnQueued = (): void => {
-        const queued = get().messages.filter(isQueued)
-        if (!queued.length) return
+      /**
+       * 모델이 읽었다고 볼 수 없는 메시지를 목록에서 빼서 쓰던 글 앞에 되돌린다. 끼워 넣은 것도 되돌린다:
+       * 어댑터는 중지할 때 아직 읽지 않은 메시지를 버린다.
+       */
+      const returnPending = (): void => {
+        const waiting = get().messages.filter(isPending)
+        if (!waiting.length) return
         set((s) => ({
-          messages: s.messages.filter((m) => !isQueued(m)),
-          draft: [...queued.map((m) => m.text), s.draft].filter(Boolean).join('\n')
+          messages: s.messages.filter((m) => !isPending(m)),
+          draft: [...waiting.map((m) => m.text), s.draft].filter(Boolean).join('\n')
         }))
       }
-      const mark = (id: number, pending: Pending): void => {
+      /** 대기 표시를 바꾼다. 메시지가 이미 입력창으로 돌아갔거나 버린 대화의 것이면 거짓이다. */
+      const mark = (id: number, pending: Pending): boolean => {
         const at = get().messages.find((m) => m.id === id)
-        if (at?.kind !== 'user') return
+        if (at?.kind !== 'user') return false
         // 기다리는 메시지는 목록의 끝에 모인다
         set((s) => ({ messages: [...s.messages.filter((m) => m !== at), { ...at, pending }] }))
+        return true
       }
-      const steer = async (id: number, body: string): Promise<void> => {
-        mark(id, steerState(get().messages.filter((m) => m.id !== id)))
-        const before = stops
-        const r = await call<AgentSteerResult>('agent:steer', body)
+      const steer = async ({ id, text, context }: UserMessage): Promise<void> => {
+        if (!mark(id, steerState(get().messages.filter((m) => m.id !== id)))) return
+        const r = await call<AgentSteerResult>('agent:steer', text, context)
         if (r.ok && r.data.ok) return
-        mark(id, 'queued')
-        if (stops !== before) returnQueued()
-        else if (!get().chat.running) await get().flushQueue()
+        if (mark(id, 'queued') && !get().chat.running) await get().flushQueue()
       }
-      const deliver = async (body: string): Promise<void> => {
+      const deliver = async ({ text, context }: UserMessage): Promise<void> => {
         set((s) => ({
           chat: { ...s.chat, state: 'running', running: true },
           turnStartedAt: Date.now()
         }))
         const mine = talks
-        const r = await call<AgentSendResult>('agent:send', body)
+        const r = await call<AgentSendResult>('agent:send', text, context)
         if (mine !== talks) return
         if (!r.ok) fail('ERROR', r.error)
         else if (!r.data.ok) fail(r.data.code, r.data.message)
         if (r.ok && r.data.ok) return
         await syncState()
-        if (!get().chat.running) returnQueued()
+        if (!get().chat.running) returnPending()
       }
       const applyPolicy = async (
         channel: 'agent:set-preset' | 'agent:set-override',
@@ -348,15 +354,14 @@ export const useAgentStore = create<AgentStore>()(
                 confirmLabel: t('agent.switch.confirm')
               }))
             if (!ok) return
-            await get().newConversation()
-          }
-          set({ provider, warmFailed: false })
+            await get().newConversation(provider)
+          } else set({ provider, warmFailed: false })
           await get().refreshStatus(provider)
         },
 
         warmUp: async () => {
           const { chat, warmFailed } = get()
-          if (chat.provider || chat.state || warmFailed) return
+          if (isOpen(chat) || chat.state === 'starting' || warmFailed) return
           await openSession()
         },
 
@@ -365,34 +370,40 @@ export const useAgentStore = create<AgentStore>()(
           if (!body) return
           // 보낼 수 없는 긴 글은 목록에 올리지 않고 입력칸에 그대로 둔다
           if (body.length > MAX_SEND_CHARS) return fail('TOO_LONG')
-          const id = nextId()
+          const { tabs, activeId } = useTabsStore.getState()
+          const m: UserMessage = {
+            id: nextId(),
+            kind: 'user',
+            text: body,
+            context: uiContextOf(tabs, activeId)
+          }
           const mine = talks
           set({ draft: '' })
-          push({ id, kind: 'user', text: body })
+          push(m)
           if (!get().chat.running) {
             const start = await openSession()
             if (mine !== talks) return
             if (!start.ok) return fail(start.code, start.message)
           }
           // 여는 동안 함께 보낸 앞 메시지가 이미 턴을 시작했을 수 있다
-          return get().chat.running ? steer(id, body) : deliver(body)
+          return get().chat.running ? steer(m) : deliver(m)
         },
         flushQueue: async () => {
-          const queued = get().messages.filter(isQueued)
-          if (!queued.length) return
+          const [first, ...rest] = get().messages.filter(isQueued)
+          if (!first) return
           // 에이전트가 멈췄으면 새 대화로 몰래 보내지 않고 사용자에게 돌려준다
-          if (get().chat.state !== 'ready') return returnQueued()
+          if (get().chat.state !== 'ready') return returnPending()
           set((s) => ({
-            messages: s.messages.map((m) =>
-              isQueued(m) ? { id: m.id, kind: 'user', text: m.text } : m
-            )
+            messages: s.messages.map((m) => (m === first ? { ...first, pending: undefined } : m))
           }))
-          await deliver(queued.map((m) => m.text).join('\n\n'))
+          const answered = deliver(first)
+          // 나머지는 그 턴에 차례로 끼워 넣는다. 받지 못하면 다시 다음 턴을 기다린다
+          for (const m of rest) await steer(m)
+          await answered
         },
         cancel: async () => {
-          stops++
           set((s) => ({ messages: cancelTools(s.messages, Date.now()) }))
-          returnQueued()
+          returnPending()
           await call('agent:cancel')
         },
         changeOption: async (kind, value) => {
@@ -400,10 +411,18 @@ export const useAgentStore = create<AgentStore>()(
           if (r.ok) set((s) => ({ chat: { ...s.chat, options: r.data } }))
           else toast.error(t('agent.error.policy'), { description: r.error })
         },
-        newConversation: async () => {
+        newConversation: async (provider = get().provider) => {
           talks++
           await call('agent:end')
-          set({ messages: [], chat: IDLE, turnStartedAt: null, warmFailed: false, opening: null })
+          // 제공자를 함께 바꾼다: 빈 대화를 보고 미리 여는 쪽이 앞의 제공자를 열지 않게 한다
+          set({
+            provider,
+            messages: [],
+            chat: IDLE,
+            turnStartedAt: null,
+            warmFailed: false,
+            opening: null
+          })
         },
 
         respond: async (id, answer) => {
@@ -497,6 +516,7 @@ export function connectAgentBridge(): () => void {
         if (event.type === 'options') return { chat: { ...s.chat, options: event.options } }
         if (event.type !== 'state') return { messages }
         const running = event.state === 'running'
+        const over = event.state === 'stopped' || event.state === 'login-required'
         return {
           // 미리 연 빈 대화에는 안내를 남기지 않는다: 로그인 화면이 대신 보인다
           messages:
@@ -504,7 +524,8 @@ export function connectAgentBridge(): () => void {
               ? appendMessage(messages, note(errorText('LOGIN_REQUIRED')))
               : messages,
           turnStartedAt: running ? (s.turnStartedAt ?? Date.now()) : null,
-          chat: { ...s.chat, state: event.state, running }
+          // 끝난 대화의 모델과 깊이는 바꿀 수 없으므로 보이지 않는다
+          chat: { ...s.chat, state: event.state, running, ...(over ? { options: undefined } : {}) }
         }
       })
       if (event.type !== 'state' || event.state === 'running' || event.state === 'starting') return

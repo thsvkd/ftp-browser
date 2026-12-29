@@ -252,17 +252,20 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     }
     return text
   }
-  // 보낼 때마다 지금 화면을 붙인다: 모델이 "이 폴더"를 알려고 도구를 먼저 부르지 않는다(E3)
-  const seen = (): string | null => uiContextBlock(deps.uiContext.get())
-  handle('agent:send', async (text: unknown): Promise<AgentSendResult> => {
+  // 메시지마다 그것을 쓴 때의 화면을 붙인다: 모델이 "이 폴더"를 알려고 도구를 먼저 부르지 않는다(E3). 기다렸다가
+  // 보내는 사이 사용자가 다른 폴더로 갔을 수 있어 렌더러가 함께 준다. 알림일 뿐이라 허용 폴더와는 상관이 없고,
+  // 모양이 틀리면 메시지만 보낸다.
+  const seen = (context: unknown): string | null =>
+    uiContextBlock(uiContextSchema.safeParse(context).data)
+  handle('agent:send', async (text: unknown, context: unknown): Promise<AgentSendResult> => {
     const body = message(text)
     if (!active) return { ok: false, code: 'NOT_RUNNING', message: 'No conversation is open.' }
     used = true
-    return service.runner(active).send(body, seen())
+    return service.runner(active).send(body, seen(context))
   })
-  handle('agent:steer', async (text: unknown): Promise<AgentSteerResult> => {
+  handle('agent:steer', async (text: unknown, context: unknown): Promise<AgentSteerResult> => {
     const body = message(text)
-    const taken = active !== null && (await service.runner(active).steer(body, seen()))
+    const taken = active !== null && (await service.runner(active).steer(body, seen(context)))
     return taken ? { ok: true } : { ok: false, code: 'NOT_DELIVERED' }
   })
   handle('agent:set-option', async (kind: unknown, value: unknown): Promise<AgentOption[]> => {

@@ -570,6 +570,19 @@ describe('Codex launch', () => {
     expect(spawnAdapter).not.toHaveBeenCalled()
   })
 
+  // covers: Test-1682
+  it('takes back "starting" when the start fails before there is a process', async () => {
+    const { runner, events, mcp, spawnAdapter } = make()
+    mcp.mockRejectedValueOnce(new Error('The port is taken.'))
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
+    const states = (): unknown[] => events.flatMap((e) => (e.type === 'state' ? [e.state] : []))
+    expect(states()).toEqual(['starting', 'stopped'])
+    // 한 번만 알리고, 다시 시작할 수 있다
+    runner.dispose()
+    expect(states()).toEqual(['starting', 'stopped'])
+  })
+
   it('keeps the Claude launch away from Codex variables', () => {
     const { env } = buildLaunch('claude', '/bin/claude', dir)
     expect(env.CLAUDE_CODE_EXECUTABLE).toBe('/bin/claude')

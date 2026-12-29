@@ -123,7 +123,7 @@ describe('chat stream', () => {
     })
     await store.getState().send('hi')
     expect(api.calls('agent:start')).toEqual([['claude']])
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
     expect(text().at(-1)).toBe(en['agent.error.START_FAILED'])
   })
 })
@@ -481,7 +481,7 @@ describe('opening the conversation', () => {
     expect(store.getState().provider).toBe('claude')
     const second = store.getState().send('again')
     await settle()
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
     api.invoke.mockImplementation(async (channel: string) => ({
       success: true,
       data:
@@ -492,8 +492,8 @@ describe('opening the conversation', () => {
     started({ ok: true })
     await Promise.all([sending, second])
     expect(api.calls('agent:start')).toEqual([['claude']])
-    expect(api.calls('agent:send')).toEqual([['hi']])
-    expect(api.calls('agent:steer')).toEqual([['again']])
+    expect(api.texts('agent:send')).toEqual([['hi']])
+    expect(api.texts('agent:steer')).toEqual([['again']])
     expect(text()).toEqual(['hi', 'again'])
   })
 
@@ -579,7 +579,7 @@ describe('the first read after a reload', () => {
     expect(api.calls('agent:start')).toEqual([['claude']])
     started({ ok: true })
     await sending
-    expect(api.calls('agent:send')).toEqual([['hi']])
+    expect(api.texts('agent:send')).toEqual([['hi']])
   })
 
   it('stops remembering closed cards once the waiting ones have been read', async () => {
@@ -623,7 +623,7 @@ describe('a message that is too long', () => {
     store.setState({ draft: long })
     await store.getState().send(long)
     expect(api.calls('agent:start')).toEqual([])
-    expect(api.calls('agent:send')).toEqual([])
+    expect(api.texts('agent:send')).toEqual([])
     expect(store.getState().draft).toBe(long)
     expect(store.getState().messages).toHaveLength(1)
     expect(text()[0]).toBe(en['agent.error.TOO_LONG'])
