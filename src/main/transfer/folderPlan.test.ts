@@ -118,10 +118,12 @@ describe('planDownload', () => {
 })
 
 describe('name comparison and many conflicts', () => {
-  it('treats the two Unicode spellings of a name as one file on macOS only', async () => {
+  const nfc = '여행 café.jpg'.normalize('NFC')
+  const nfd = nfc.normalize('NFD')
+
+  // 두 철자로 같은 파일이 열리는 것은 macOS의 디스크뿐이다
+  it.runIf(process.platform === 'darwin')('finds a file saved in the other spelling', async () => {
     // covers: Test-1659
-    const nfc = '여행 café.jpg'.normalize('NFC')
-    const nfd = nfc.normalize('NFD')
     await fs.mkdir(at('dl'))
     await localFile(at('dl', nfd), 'mine')
     remote.addDir('/p').addFile(`/p/${nfc}`, 10)
@@ -129,9 +131,12 @@ describe('name comparison and many conflicts', () => {
     const mac = await planDownload(deps('darwin'), [`/p/${nfc}`], at('dl'))
     expect(mac.items).toEqual([])
     expect(mac.conflicts.map((c) => c.renameTo)).toEqual(['여행 café (1).jpg'])
+  })
 
+  it('treats the two Unicode spellings of a name as one file on macOS only', async () => {
+    // covers: Test-1659
     // 서버에 두 철자가 함께 있으면 서로 덮어쓰지 않게 번호를 붙인다
-    remote.addFile(`/p/${nfd}`, 11)
+    remote.addDir('/p').addFile(`/p/${nfc}`, 10).addFile(`/p/${nfd}`, 11)
     const both = await planDownload(deps('darwin'), ['/p'], at('new'))
     expect(new Set(both.items.map((i) => i.localPath.normalize('NFC'))).size).toBe(2)
     const linux = await planDownload(deps('linux'), ['/p'], at('new'))
