@@ -174,7 +174,7 @@ const conflictAnswers = new Map<string, (answer: ConflictAnswer | null) => void>
  * 그때의 `ref.verb`로 판정한다(F3). 이동이 성립하면 한 번만 지운다.
  */
 interface MoveCleanup {
-  ids: string[]
+  ids: Set<string>
   side: 'local' | 'remote'
   sources: string[]
   skipped: string[]
@@ -211,10 +211,10 @@ async function runMoveCleanup(
     // 겹친 실행이 이미 처리한 등록은 건너뛴다(F4). 확인과 제거 사이에 await가 없어야 한다.
     const at = moveCleanups.indexOf(move)
     if (at < 0) continue
-    const found = jobs.filter((j) => move.ids.includes(j.id))
+    const found = jobs.filter((j) => move.ids.has(j.id))
     if (found.length) move.seen = true
     // 한 번 보였던 배치의 작업이 목록에서 모두 사라졌다(완료 목록 지우기): 지우지 않고 등록만 버린다(F14).
-    const gone = move.seen === true && !left.some((j) => move.ids.includes(j.id))
+    const gone = move.seen === true && !left.some((j) => move.ids.has(j.id))
     if (!gone) {
       if (move.ref.open || found.length === 0 || found.some(isLive)) continue
       // 실패한 작업은 같은 id로 다시 시도될 수 있어 등록을 남긴다. 취소가 섞이면 버린다(F14).
@@ -455,7 +455,7 @@ export const useTransferStore = create<TransferStore>((set, get) => ({
           // 시에만 하고, 갱신이 답보다 먼저 왔을 수 있어 모든 부분이 정해지면 한 번 판정한다(F4).
           if (verbRef && data.ids.length) {
             moveCleanups.push({
-              ids: data.ids,
+              ids: new Set(data.ids),
               side: request.direction === 'upload' ? 'local' : 'remote',
               sources: request.sources,
               skipped: data.skipped.map((s) => s.path),

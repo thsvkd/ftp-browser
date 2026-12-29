@@ -54,9 +54,12 @@ const iconBtn =
 function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX.Element {
   const t = useT()
   const ref = useRef<HTMLInputElement>(null)
+  const open = useRef(true)
   useEffect(() => {
+    open.current = true
     ref.current?.focus()
     ref.current?.select()
+    return () => void (open.current = false)
   }, [])
   const go = async (raw: string): Promise<void> => {
     const typed = raw.trim()
@@ -68,6 +71,8 @@ function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX
     else if (path.length > 1) path = path.replace(/[\\/]+$/, '')
     const loc: Loc = { side, path, ...(side === 'remote' ? { server: tab.loc.server } : {}) }
     await useListingStore.getState().load(loc)
+    // 기다리는 동안 Esc를 누르거나 다른 곳으로 갔으면 옮기지 않는다
+    if (!open.current) return
     const listing = useListingStore.getState().byKey[locKey(loc)]
     if (listing?.status !== 'ready') {
       toast.error(t('toast.navigateFailed', { path: typed }), { description: listing?.error })
@@ -84,6 +89,7 @@ function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX
       spellCheck={false}
       onKeyDown={(e) => {
         e.stopPropagation()
+        if (e.nativeEvent.isComposing) return
         if (e.key === 'Enter') void go(e.currentTarget.value)
         if (e.key === 'Escape') onDone()
       }}
@@ -519,6 +525,7 @@ export function PathBar({
         value={tab.query}
         onChange={(e) => patch({ query: e.target.value })}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Escape') {
             e.stopPropagation()
             patch({ query: '' })

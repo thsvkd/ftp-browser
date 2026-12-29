@@ -13,7 +13,7 @@ const SYLLABLE_START = 0xac00
 const SYLLABLE_END = 0xd7a3
 const SYLLABLES_PER_INITIAL = 588 // 21 vowels × 28 finals
 
-/** Name with every Hangul syllable replaced by its initial's key, lower-cased. */
+/** Name with every Hangul syllable replaced by its initial's key, lower-cased. Expects NFC. */
 export function toInitialKeys(name: string): string {
   let out = ''
   for (const ch of name.toLowerCase()) {
@@ -33,7 +33,9 @@ export function normalizeTypedChar(ch: string): string {
 }
 
 export function matchesTypeAhead(name: string, query: string): boolean {
-  return name.toLowerCase().startsWith(query) || toInitialKeys(name).startsWith(query)
+  // macOS는 이름을 자모로 풀어(NFD) 줄 때가 있다
+  const nfc = name.normalize('NFC')
+  return nfc.toLowerCase().startsWith(query) || toInitialKeys(nfc).startsWith(query)
 }
 
 /** Printable single character with no command modifier — i.e. a type-ahead keystroke. */

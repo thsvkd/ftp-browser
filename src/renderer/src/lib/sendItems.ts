@@ -422,9 +422,9 @@ export function sendDestinations(current: Loc): Loc[] {
 /**
  * 원격 탭의 서버(`"user@host:port"`)에 연결한다(D2·D6). 저장된 서버면 공통 활성화 경로
  * (`connectSaved`): 바로 연결할 수 있으면(저장 비밀번호·익명) 연결하고, 아니면 툴바에 그 서버를
- * 넣고 비밀번호 칸에 포커스를 준다.
+ * 넣고 비밀번호 칸에 포커스를 준다. `path`를 주면(탭의 다시 연결) 마지막으로 있던 폴더 대신 그 폴더를 연다.
  */
-export function connectToServer(server: string): void {
+export function connectToServer(server: string, path?: string): void {
   const parsed = parseConnKey(server)
   if (!parsed) return
   const { user, host, port } = parsed
@@ -432,7 +432,7 @@ export function connectToServer(server: string): void {
   // 익명 연결은 저장된 사용자 이름이 비어 있어도 'anonymous'로 접속한다(useServerStore.connect).
   const saved = savedServerOf(store.servers, server)
   if (saved) {
-    void connectSaved(saved)
+    void connectSaved(saved, undefined, path)
     return
   }
   store.setAddress(user ? `${user}@${host}:${port}` : `${host}:${port}`)
@@ -445,13 +445,18 @@ export function connectToServer(server: string): void {
  * 돌려준다. `scope`는 포커스할 비밀번호 칸의 범위. 없으면 문서 전체(툴바)이고, 관리창은 자기
  * 컨테이너를 넘긴다(함정 A).
  */
-export function connectSaved(saved: FtpServer, scope?: ParentNode): Promise<boolean> {
+export function connectSaved(
+  saved: FtpServer,
+  scope?: ParentNode,
+  path?: string
+): Promise<boolean> {
   const store = useServerStore.getState()
   store.select(saved)
   if (!canConnectSaved(saved)) {
     focusPassword(scope)
     return Promise.resolve(false)
   }
+  if (path) store.patch({ path })
   return store.connect()
 }
 

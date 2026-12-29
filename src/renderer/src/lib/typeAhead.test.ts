@@ -22,6 +22,12 @@ describe('typeAhead', () => {
     expect(matchesTypeAhead('사진', q)).toBe(true)
   })
 
+  it('matches a name stored with decomposed Hangul (macOS)', () => {
+    // covers: Test-1669
+    expect(matchesTypeAhead('사진첩'.normalize('NFD'), 'tw')).toBe(true)
+    expect(matchesTypeAhead('사진첩'.normalize('NFD'), '사진')).toBe(true)
+  })
+
   it('matches full syllables directly', () => {
     expect(matchesTypeAhead('사진', '사')).toBe(true)
   })

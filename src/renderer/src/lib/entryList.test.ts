@@ -86,6 +86,15 @@ const photoMatcher = createMatcher(
 )
 
 describe('filterEntries', () => {
+  it('finds a name whichever Unicode form it is stored in', () => {
+    // covers: Test-1669
+    const list = (['NFD', 'NFC'] as const).map((form) => entry('여행 사진.jpg'.normalize(form)))
+    for (const query of ['사진', '사진'.normalize('NFD')])
+      expect(filterEntries(list, { query, matcher: null, showHidden: true }).visible).toHaveLength(
+        2
+      )
+  })
+
   it('filters by query (initials too) and file type, and counts what each filter removed', () => {
     // covers: Test-772
     const list = [
