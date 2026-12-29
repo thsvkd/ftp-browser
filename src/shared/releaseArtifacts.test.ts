@@ -597,6 +597,13 @@ describe('electron-builder.yml Windows release contract', () => {
     expect(yamlScalar(yamlBlock(yml, 'dmg'), 'artifactName')).toBe(expected)
   })
 
+  it('should sign macOS builds ad hoc without hardened runtime', () => {
+    // covers: Test-1655
+    const mac = yamlBlock(yml, 'mac')
+    expect(yamlScalar(mac, 'identity')).toBe('-')
+    expect(yamlScalar(mac, 'hardenedRuntime')).toBe('false')
+  })
+
   it('should include the platform and architecture in published Linux artifact names', () => {
     const expected = '${name}-${version}-linux-${arch}.${ext}'
     expect(yamlScalar(yamlBlock(yml, 'appImage'), 'artifactName')).toBe(expected)

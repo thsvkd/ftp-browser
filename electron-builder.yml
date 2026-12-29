@@ -53,6 +53,12 @@ portable:
   artifactName: ${name}-${version}-portable.${ext}
 mac:
   artifactName: ${name}-${version}-mac-${arch}.${ext}
+  # Developer ID 인증서가 아직 없다. identity가 없으면 electron-builder가 서명을 건너뛰어 번들 봉인이 없는 Electron의
+  # 링커 서명만 남고, codesign 검증이 실패해 받은 앱이 "손상됨"으로 뜬다. `-`는 ad hoc 서명으로 번들을 봉인한다.
+  identity: '-'
+  # hardened runtime은 라이브러리 검증을 켜는데 ad hoc 서명에는 Team ID가 없어, dyld가 Electron Framework를 거부하고
+  # 앱이 실행 즉시 죽는다. 공증에만 필요하므로 Developer ID를 쓸 때 함께 켠다.
+  hardenedRuntime: false
   # koffi는 Windows에서만 쓴다(sparseFile.ts가 win32에서만 import). 맥·리눅스 패키지에서는 뺀다.
   # 플랫폼 files는 최상위 files를 대신한다. `!` 패턴만으로 된 목록이면 electron-builder가 앞에 `**/*`를
   # 붙여 루트 전체가 패키징되므로 위의 허용 목록을 되풀이한다.
