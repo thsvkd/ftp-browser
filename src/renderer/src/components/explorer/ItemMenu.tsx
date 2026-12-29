@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronRight, type LucideIcon } from 'lucide-react'
+import { Check, ChevronRight, type LucideIcon } from 'lucide-react'
 import { clampMenuPosition, type MenuPlacement } from '@renderer/lib/menuPosition'
 import { cn } from '@renderer/lib/utils'
 
@@ -14,6 +14,8 @@ export type MenuItem =
       disabled?: boolean
       onSelect?: () => void
       submenu?: MenuItem[]
+      /** 여럿 중 하나를 고르는 항목: 고른 것에 표시가 붙는다 */
+      checked?: boolean
       /** 보조 문구(막힌 사유 등). 툴팁과 둘째 줄로 보인다 */
       hint?: string
     }
@@ -67,7 +69,8 @@ function MenuList({
           <button
             key={i}
             type="button"
-            role="menuitem"
+            role={it.checked === undefined ? 'menuitem' : 'menuitemradio'}
+            aria-checked={it.checked}
             data-index={i}
             aria-haspopup={it.submenu ? 'menu' : undefined}
             aria-expanded={it.submenu ? openSub === i : undefined}
@@ -86,13 +89,15 @@ function MenuList({
           >
             {it.icon ? (
               <it.icon className="h-4 w-4 shrink-0 opacity-80" strokeWidth={1.75} aria-hidden />
+            ) : it.checked ? (
+              <Check className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden />
             ) : (
               <span className="w-4 shrink-0" />
             )}
             <span className="min-w-0 flex-1">
               <span className="block truncate">{it.label}</span>
               {it.hint && (
-                <span aria-hidden className="block truncate text-[11px] text-[var(--mu)]">
+                <span aria-hidden className="block text-[11px] leading-snug text-[var(--mu)]">
                   {it.hint}
                 </span>
               )}

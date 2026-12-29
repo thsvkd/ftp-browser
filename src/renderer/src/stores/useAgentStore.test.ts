@@ -11,10 +11,9 @@ import {
   stubAgentApi,
   type AgentApi
 } from '@renderer/components/agent/agentTestHarness'
+import { MAX_MESSAGES, MAX_MESSAGE_CHARS } from '@renderer/lib/agentTranscript'
 import {
   MAX_LOGIN_LINES,
-  MAX_MESSAGES,
-  MAX_MESSAGE_CHARS,
   MAX_SEND_CHARS,
   connectAgentBridge,
   errorText,
@@ -95,10 +94,6 @@ describe('chat stream', () => {
     const sending = store.getState().send('hello')
     await settle()
     expect(store.getState().chat.running).toBe(true)
-    // 턴 중에는 두 번째 메시지가 에이전트에 가지 않는다
-    await store.getState().send('again')
-    expect(api.calls('agent:send')).toEqual([['hello']])
-
     // send의 응답이 아직 없어도 ready 이벤트가 입력을 다시 연다
     api.emit('agent:runner-event', { provider: 'claude', event: { type: 'state', state: 'ready' } })
     expect(store.getState().chat).toMatchObject({ state: 'ready', running: false })
@@ -171,7 +166,7 @@ describe('window reload', () => {
     // covers: Test-1593
     store.setState({ railTab: 'info' })
     await withApi({
-      'agent:state': { provider: 'codex', state: 'running', running: true },
+      'agent:state': { provider: 'codex', state: 'running', running: true, used: true },
       'agent:approval-pending': [request({ id: 'old' })],
       'agent:grants': [
         { id: 'g1', tool: 'upload', risk: 'upload', server: 'me@nas:21', dir: '/photos' }
@@ -182,7 +177,7 @@ describe('window reload', () => {
     off = connectAgentBridge()
     await settle()
     const s = store.getState()
-    expect(s.chat).toEqual({ provider: 'codex', state: 'running', running: true })
+    expect(s.chat).toMatchObject({ provider: 'codex', state: 'running', running: true })
     expect(s.provider).toBe('codex')
     expect(s.approvals.map((a) => a.id)).toEqual(['old'])
     expect(s.grants.map((g) => g.id)).toEqual(['g1'])
@@ -469,12 +464,13 @@ describe('signing out', () => {
 })
 
 describe('opening the conversation', () => {
-  it('fixes the provider while it opens and refuses a switch or a second message until it has', async () => {
+  it('fixes the provider while it opens, refuses a switch, and holds messages until it has', async () => {
     // covers: Test-1629
     let started: (v: unknown) => void = () => undefined
     await withApi({
       'agent:start': () => new Promise((resolve) => (started = resolve)),
       'agent:send': { ok: true, stopReason: 'end_turn' },
+      'agent:steer': { ok: true },
       'agent:status': { installed: true, login: 'logged-in' }
     })
     const sending = store.getState().send('hi')
@@ -483,12 +479,22 @@ describe('opening the conversation', () => {
     await store.getState().chooseProvider('codex')
     expect(useConfirmStore.getState().request).toBeNull()
     expect(store.getState().provider).toBe('claude')
-    await store.getState().send('again')
+    const second = store.getState().send('again')
+    await settle()
+    expect(api.calls('agent:send')).toEqual([])
+    api.invoke.mockImplementation(async (channel: string) => ({
+      success: true,
+      data:
+        channel === 'agent:state'
+          ? { provider: 'claude', state: 'ready', running: false }
+          : { ok: true }
+    }))
     started({ ok: true })
-    await sending
+    await Promise.all([sending, second])
     expect(api.calls('agent:start')).toEqual([['claude']])
     expect(api.calls('agent:send')).toEqual([['hi']])
-    expect(text()).toEqual(['hi'])
+    expect(api.calls('agent:steer')).toEqual([['again']])
+    expect(text()).toEqual(['hi', 'again'])
   })
 
   it('lets go of the provider when the conversation cannot be opened at all', async () => {
@@ -568,7 +574,7 @@ describe('the first read after a reload', () => {
     expect(store.getState().chat).toMatchObject({ provider: 'claude', state: 'starting' })
     // 제공자 전환과 두 번째 시작은 아직 막혀 있다
     await store.getState().chooseProvider('codex')
-    await store.getState().send('again')
+    void store.getState().warmUp()
     expect(store.getState().provider).toBe('claude')
     expect(api.calls('agent:start')).toEqual([['claude']])
     started({ ok: true })
@@ -665,10 +671,16 @@ describe('what the stream can do to the panel', () => {
     // covers: Test-1636
     const run = (event: unknown): void =>
       api.emit('agent:runner-event', { provider: 'claude', event })
+    store.setState({ messages: [{ id: 1, kind: 'user', text: 'hi' }] })
     run({ type: 'state', state: 'running' })
     run({ type: 'state', state: 'login-required' })
     expect(store.getState().chat).toMatchObject({ state: 'login-required', running: false })
-    expect(text()).toEqual([errorText('LOGIN_REQUIRED')])
+    expect(text()).toEqual(['hi', errorText('LOGIN_REQUIRED')])
+
+    // 미리 열어 두기만 한 대화에는 적지 않는다: 로그인 화면이 대신 보인다
+    store.setState({ messages: [] })
+    run({ type: 'state', state: 'login-required' })
+    expect(text()).toEqual([])
   })
 })
 

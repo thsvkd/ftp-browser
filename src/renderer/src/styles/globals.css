@@ -168,6 +168,14 @@
     transform: translateY(4px) scale(0.985);
   }
 }
+.agent-shimmer {
+  color: var(--mu);
+  background: linear-gradient(100deg, var(--mu) 40%, var(--tx) 50%, var(--mu) 60%);
+  background-size: 250% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: shelf-shimmer 1.8s linear infinite;
+}
 .pop {
   animation: shelf-pop 0.16s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
@@ -528,7 +536,8 @@ main[data-region='content']:has(+ div > #rail-pane[data-collapsed='true']) {
   .shimmer,
   .indet,
   .spin,
-  .agent-glow {
+  .agent-glow,
+  .agent-shimmer {
     animation: none !important;
   }
   .fade {
@@ -540,6 +549,9 @@ main[data-region='content']:has(+ div > #rail-pane[data-collapsed='true']) {
 }
 
 @media (forced-colors: active) {
+  .agent-shimmer {
+    -webkit-text-fill-color: currentColor;
+  }
   [aria-selected='true'],
   [data-region='sidebar'] [aria-pressed='true'] {
     outline: 2px solid Highlight;

@@ -25,7 +25,7 @@ describe('danger colors', () => {
     ['dark', dark]
   ])('are readable (4.5:1) in the %s theme', (_name, block) => {
     const dg = token(block, 'dg')
-    // 위험 색 바탕 위의 글자(선택된 "자동", 대기 개수 배지, 위험 확인 단추)
+    // 위험 색 바탕 위의 글자(대기 개수 배지, 위험 확인 단추)
     expect(contrast(token(block, 'dgx'), dg)).toBeGreaterThanOrEqual(4.5)
     // 위험 색 글자가 올라가는 바탕들
     for (const ground of ['dgw', 'sf', 'sb', 'bg'])
@@ -33,9 +33,8 @@ describe('danger colors', () => {
   })
 
   // covers: Test-1635
-  it('is what the badges and the selected mode use, not plain white on the danger color', () => {
+  it('is what the badges and the confirm button use, not plain white on the danger color', () => {
     for (const file of [
-      'components/agent/AgentPanel.tsx',
       'components/agent/ApprovalCards.tsx',
       'components/layout/RightRail.tsx',
       'components/common/ConfirmDialog.tsx'

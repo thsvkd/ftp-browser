@@ -43,8 +43,7 @@ describe('approval card contents', () => {
     expect(within(local).queryByText(/me@nas:21/)).toBeNull()
     expect(within(local).getByText('/Users/me/Documents/a.txt')).toBeTruthy()
     expect(within(local).getByText('/Users/me/Documents/b.txt')).toBeTruthy()
-    expect(within(remote).getByText(/On the server/)).toBeTruthy()
-    expect(within(remote).getByText(/Server me@nas:21/)).toBeTruthy()
+    expect(within(remote).getByText('Server me@nas:21')).toBeTruthy()
     expect(
       within(remote)
         .getAllByRole('listitem')
@@ -65,7 +64,8 @@ describe('approval card contents', () => {
     )
     const [card] = cards()
     expect(card.getAttribute('data-risk')).toBe('delete')
-    expect(within(card).getByText(en['agent.risk.delete'])).toBeTruthy()
+    // 제목이 곧 단계 이름이라 한 번만 적는다
+    expect(within(card).getAllByText(en['agent.risk.delete'])).toHaveLength(1)
     expect(within(card).getByText(new RegExp(en['agent.approval.irreversible']))).toBeTruthy()
     expect(within(card).getByText(new RegExp(en['agent.approval.folderContents']))).toBeTruthy()
     expect(card.querySelector('svg')).toBeTruthy()

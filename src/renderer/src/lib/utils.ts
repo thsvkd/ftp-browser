@@ -21,6 +21,23 @@ export function formatBytes(bytes: number, decimals = 1): string {
   return t(SIZE_KEYS[i], { value })
 }
 
+/** 짧은 시간. 1분까지는 초, 그 뒤는 분과 초로 적는다(단위는 로케일을 따른다). */
+export function formatDuration(ms: number, locale: string = getLocale()): string {
+  const unit = (value: number, name: 'minute' | 'second', digits = 0): string =>
+    new Intl.NumberFormat(locale, {
+      style: 'unit',
+      unit: name,
+      unitDisplay: 'narrow',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits
+    }).format(value)
+  const seconds = Math.max(0, ms) / 1000
+  if (seconds < 9.95) return unit(seconds, 'second', Number.isInteger(seconds) ? 0 : 1)
+  const whole = Math.round(seconds)
+  if (whole < 60) return unit(whole, 'second')
+  return `${unit(Math.floor(whole / 60), 'minute')} ${unit(whole % 60, 'second')}`
+}
+
 export function formatDate(isoString: string): string {
   if (!isoString) return ''
   const date = new Date(isoString)

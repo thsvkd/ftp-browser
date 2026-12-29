@@ -181,14 +181,14 @@ token and wait for the user's approval (`approvalGate.ts`, below).
 
 - `src/main/mcp/McpService.ts`: Streamable HTTP on 127.0.0.1:47821, Bearer token, Host/Origin
   checks; writes the discovery files `<userData>/agent/{endpoint.json,token}` (0600, `discovery.ts`).
-- `mcpTools.ts`: the 18 external tools (25 for the built-in agent, which also gets 6 `local_*` tools and
+- `mcpTools.ts`: the 19 external tools (27 for the built-in agent, which also gets 7 `local_*` tools and
   `get_ui_context`, `builtinOnly`) in one `TOOLS` list. `risk` (read · write · upload · overwrite · delete) builds both
   the `[RISK: …]` first description line and the annotations. Tools call the app services
   (`AgentDeps`) through `agentOps.ts` (connect, rename, delete, download/upload planning);
   `jobTracker.ts` remembers finished jobs for `wait_for_jobs`; `thumbnailPreviews.ts` keeps one
   preview queue per connection. Errors are `CODE: message next-step` isError results. A new tool
   goes into `TOOLS`, the §2 table of the spec, Test-450 (`TOOL_COUNT` in `McpService.test.ts`), `riskPolicy.ts` and
-  an `agent.action.<name>` message in every locale (Test-1350).
+  an `agent.action.<name>` (activity) and `agent.step.<name>` (chat steps, cards) message in every locale (Test-1350).
 - Callers (`McpService.ts`): the external token and the built-in token have separate handlers, so the
   caller (`audience`) comes from the server's own token check and never from request headers or
   bodies. A built-in tool server is only built with a gate (fail-closed). Local paths for the
@@ -209,13 +209,19 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   renderer bugs that assumes an uncompromised renderer). Closing the window ends the chat, sign-in
   and waiting cards, also on macOS where it is only hidden (`windowLifecycle.ts`: every IPC handler
   is bound to that one window, so never create a second one). The spec's B20 tables are the channel list (19 channels;
-  `agent:logout` came with 4b). Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
+  `agent:logout` came with 4b) plus `agent:steer` and `agent:set-option` from `docs/handoff/agent-experience.md`. Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
+- Built-in agent experience (spec `docs/handoff/agent-experience.md`, Test-1670–1691): every message goes
+  out with an `<ui-context>` block (`uiContext.ts`), a message sent during a reply is steered into the turn
+  (`AcpRunner.steer`; if the turn does not take it, the store queues it and sends it when the turn ends),
+  and the model/effort come from the adapter's config options (`mode` is never shown or set). The chat log is a
+  pure reducer (`lib/agentTranscript.ts`), Markdown is parsed to a tree (`lib/agentText.ts`) and drawn by
+  `AgentMarkdown`; the conversation opens as soon as the panel shows and the user is signed in (`warmUp`).
 - Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
   (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores
   state/pending cards/grants after a reload). The right rail has Info and Agent tabs
   (`RightRail.tsx`); the Agent panel can float (`AgentFloating`, `Alt+Shift+A`). Approval cards
   default focus to Deny (not while the message box, another field or a dialog has it; Esc in the
-  message box moves focus to Deny, Enter there still sends); Auto and a turned-off overwrite/delete question go through a confirm
+  message box moves focus to Deny, or stops the reply when no card waits, Enter there still sends); Auto and a turned-off overwrite/delete question go through a confirm
   dialog and send `confirmed: true`. Agent text is rendered as React text nodes only (no HTML,
   images or links) and every chat text, code blocks included, goes through `escapeUnsafe`. All `agent.*` strings are in the 11 locales (Test-1430 in `i18n.test.ts`).
   Cards show what main read before asking (`ApprovalRequest.targets`, `overwrites`, `fullPaths`, from

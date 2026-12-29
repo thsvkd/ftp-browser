@@ -6,6 +6,7 @@ import { en } from '@renderer/i18n/locales/en'
 import { ko } from '@renderer/i18n/locales/ko'
 import { ConfirmDialog } from '@renderer/components/common/ConfirmDialog'
 import { connectAgentBridge, useAgentStore } from '@renderer/stores/useAgentStore'
+import { useLayoutStore } from '@renderer/stores/useLayoutStore'
 import { useSettingsStore } from '@renderer/stores/useSettingsStore'
 import { AgentPanel } from './AgentPanel'
 import { request, resetAgentStore, stubAgentApi, type AgentApi } from './agentTestHarness'
@@ -38,7 +39,9 @@ beforeEach(() => {
   useSettingsStore.setState({ language: 'en' })
   api = stubAgentApi({
     'agent:status': READY,
+    'agent:start': { ok: true },
     'agent:send': { ok: true, stopReason: 'end_turn' },
+    'agent:steer': { ok: true },
     'agent:set-preset': { preset: 'edit', overrides: {} }
   })
 })
@@ -65,21 +68,22 @@ describe('conversation view', () => {
     expect(items.map((li) => li.textContent)).toEqual([
       'You: List my photos',
       'Agent: Looking now.',
-      'list_directory· running',
+      'list_directoryrunning',
       'Blocked: Terminal'
     ])
     act(() =>
       useAgentStore.setState({
         messages: [
           { id: 1, kind: 'tool', toolId: 't', title: 'list_directory', status: 'completed' },
-          { id: 2, kind: 'tool', toolId: 'u', title: 'rename', status: 'failed' }
+          { id: 2, kind: 'agent', text: 'and' },
+          { id: 3, kind: 'tool', toolId: 'u', title: 'x', tool: 'rename', status: 'failed' }
         ]
       })
     )
-    const tools = within(screen.getByRole('log')).getAllByRole('listitem')
-    expect(tools.map((li) => [li.getAttribute('data-status'), li.textContent])).toEqual([
-      ['completed', 'list_directory· done'],
-      ['failed', 'rename· failed']
+    const tools = [...screen.getByRole('log').querySelectorAll('[data-status]')]
+    expect(tools.map((el) => [el.getAttribute('data-status'), el.textContent])).toEqual([
+      ['completed', 'list_directorydone'],
+      ['failed', 'Renamefailed']
     ])
   })
 
@@ -125,6 +129,42 @@ describe('conversation view', () => {
     fireEvent.scroll(box)
     grow('abcd')
     expect(box.scrollTop).toBe(1000)
+  })
+})
+
+describe('opening the conversation early', () => {
+  const opened = async (
+    over: Record<string, unknown>,
+    status: unknown = READY
+  ): Promise<number> => {
+    api = stubAgentApi({
+      'agent:status': status,
+      'agent:start': { ok: false, code: 'START_FAILED' },
+      'agent:state': { provider: null, state: null, running: false }
+    })
+    open({ chat: { provider: null, state: null, running: false }, ...over })
+    draw()
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))))
+    return api.calls('agent:start').length
+  }
+  it('does it once while the panel shows, and not when hidden or signed out', async () => {
+    // covers: Test-1682
+    useLayoutStore.getState().commit('right', { collapsed: false })
+    // 열지 못해도 되풀이하지 않고, 목록에 오류를 쌓지 않는다
+    expect(await opened({})).toBe(1)
+    expect(useAgentStore.getState().messages).toEqual([])
+    cleanup()
+    resetAgentStore()
+    const out = { installed: true, login: 'logged-out' }
+    expect(await opened({ status: { claude: out } }, out)).toBe(0)
+    cleanup()
+    resetAgentStore()
+    useLayoutStore.getState().commit('right', { collapsed: true })
+    expect(await opened({})).toBe(0)
+    cleanup()
+    resetAgentStore()
+    expect(await opened({ floating: true })).toBe(1)
+    useLayoutStore.getState().commit('right', { collapsed: false })
   })
 })
 
@@ -181,7 +221,7 @@ describe('composer', () => {
     expect(api.calls('agent:approval-respond')).toEqual([['r1', 'deny']])
   })
 
-  it('does nothing on Esc when no card is waiting or while composing', () => {
+  it('does nothing on Esc when no card is waiting and nothing runs, or while composing', () => {
     // covers: Test-1639
     open()
     draw()
@@ -193,52 +233,141 @@ describe('composer', () => {
     act(() => useAgentStore.setState({ approvals: [request({ id: 'r1' })] }))
     fireEvent.keyDown(box, { key: 'Escape', isComposing: true })
     expect(document.activeElement).toBe(box)
+    expect(api.calls('agent:cancel')).toEqual([])
   })
 
-  it('swaps Send for Stop while a reply runs, and Stop calls agent:cancel', () => {
-    // covers: Test-1587
+  it('shows Stop while a reply runs and adds a way to send once something is typed', async () => {
+    // covers: Test-1587, Test-1680, Test-1688
     open({ chat: { provider: 'claude', state: 'running', running: true } })
     draw()
+    const box = screen.getByRole('textbox', { name: en['agent.input'] })
+    expect(box.getAttribute('placeholder')).toBe(en['agent.steerPlaceholder'])
     expect(screen.queryByRole('button', { name: en['agent.send'] })).toBeNull()
+    expect(screen.queryByRole('button', { name: en['agent.steer'] })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en['agent.stopTurn'] }))
     expect(api.calls('agent:cancel')).toHaveLength(1)
+
+    fireEvent.change(box, { target: { value: 'only photos' } })
+    expect(screen.getByRole('button', { name: en['agent.stopTurn'] })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en['agent.steer'] }))
+    await waitFor(() => expect(api.calls('agent:steer')).toEqual([['only photos']]))
+    expect(document.activeElement).toBe(box)
+    // Enter도 같다. 카드가 없을 때의 Esc는 답을 멈춘다
+    fireEvent.change(box, { target: { value: 'and videos' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(api.calls('agent:steer')).toHaveLength(2))
+    fireEvent.keyDown(box, { key: 'Escape', isComposing: true })
+    expect(api.calls('agent:cancel')).toHaveLength(1)
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(api.calls('agent:cancel')).toHaveLength(2)
   })
 
-  it('shows the current folder as a chip', async () => {
+  it('brings back the last message with the up arrow, only into an empty box', () => {
+    // covers: Test-1688
+    open({
+      messages: [
+        { id: 1, kind: 'user', text: 'old' },
+        { id: 2, kind: 'user', text: 'last one' },
+        { id: 3, kind: 'agent', text: 'answer' }
+      ]
+    })
+    draw()
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: en['agent.input'] })
+    fireEvent.change(box, { target: { value: 'typing' } })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    expect(box.value).toBe('typing')
+    fireEvent.change(box, { target: { value: '' } })
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    expect(box.value).toBe('last one')
+  })
+
+  it('shows the folder and the number of selected items it will talk about', async () => {
     // covers: Test-1587
     const { useTabsStore } = await import('@renderer/stores/useTabsStore')
     useTabsStore.getState().openTab({ side: 'local', path: '/Users/me/Pictures' })
     open()
     draw()
-    expect(screen.getByText('Current folder: /Users/me/Pictures')).toBeTruthy()
+    const chip = screen.getByTitle('Current folder: /Users/me/Pictures')
+    expect(within(chip).getByText('Pictures')).toBeTruthy()
+    expect(chip.textContent).not.toContain('selected')
+    act(() =>
+      useTabsStore.setState((s) => ({
+        tabs: s.tabs.map((tab) => ({ ...tab, sel: ['a.jpg', 'b.jpg'] }))
+      }))
+    )
+    expect(chip.textContent).toContain('2 selected')
+  })
+
+  it('lets the model and the effort be picked, with the effort in words, but not during a reply', async () => {
+    // covers: Test-1689
+    const options = [
+      {
+        kind: 'model',
+        value: 'sonnet',
+        choices: [
+          { value: 'sonnet', name: 'Sonnet' },
+          { value: 'opus', name: 'Opus' }
+        ]
+      },
+      {
+        kind: 'effort',
+        value: 'low',
+        choices: [
+          { value: 'low', name: 'low' },
+          { value: 'odd', name: 'Odd one' }
+        ]
+      }
+    ]
+    open({ chat: { provider: 'claude', state: 'ready', running: false, options } })
+    api = stubAgentApi({ 'agent:status': READY, 'agent:set-option': options })
+    draw()
+    const model = screen.getByRole<HTMLSelectElement>('combobox', { name: en['agent.modelLabel'] })
+    const effort = screen.getByRole<HTMLSelectElement>('combobox', {
+      name: en['agent.effortLabel']
+    })
+    expect([...effort.options].map((o) => o.text)).toEqual([en['agent.effort.low'], 'Odd one'])
+    fireEvent.change(model, { target: { value: 'opus' } })
+    await waitFor(() => expect(api.calls('agent:set-option')).toEqual([['model', 'opus']]))
+    act(() =>
+      useAgentStore.setState((s) => ({ chat: { ...s.chat, state: 'running', running: true } }))
+    )
+    expect([model.disabled, effort.disabled]).toEqual([true, true])
   })
 })
 
 describe('approval mode', () => {
+  /** 머리글의 단추로 메뉴를 열고 모드 하나를 찾는다 */
+  const pick = (name: string): HTMLElement => {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${en['agent.mode']}`) }))
+    return within(screen.getByRole('menu', { name: en['agent.mode'] })).getByRole('menuitemradio', {
+      name
+    })
+  }
+
   it('shows three modes, and says what Auto edit lets through without asking', () => {
-    // covers: Test-1594
+    // covers: Test-1594, Test-1689
     open()
     draw()
-    const modes = within(screen.getByRole('radiogroup', { name: en['agent.mode'] })).getAllByRole(
-      'radio'
-    )
-    expect(modes.map((m) => m.textContent)).toEqual(['Ask all', 'Auto edit', 'Auto'])
-    expect(modes[0].getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(modes[1])
+    expect(screen.getByRole('button', { name: `${en['agent.mode']}: Ask all` })).toBeTruthy()
+    const edit = pick('Auto edit')
+    const modes = screen.getAllByRole('menuitemradio')
+    expect(modes.map((m) => m.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false'])
+    // 고르기 전에 뜻을 읽을 수 있다
+    const hint = edit.getAttribute('aria-description') ?? ''
+    expect(hint).toContain('connecting to other saved servers')
+    expect(hint).toContain('downloading to your computer')
+    expect(hint).toContain('chmod 777')
+    expect(hint).toContain('Overwriting and deleting still ask')
+    fireEvent.click(edit)
     expect(api.calls('agent:set-preset')).toEqual([['edit']])
-    act(() => useAgentStore.setState({ policy: { preset: 'edit', overrides: {} } }))
-    const hint = screen.getByText(/connecting to other saved servers/)
-    expect(hint.textContent).toContain('downloading to your computer')
-    expect(hint.textContent).toContain('chmod 777')
-    expect(hint.textContent).toContain('Overwriting and deleting still ask')
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('asks first for Auto, names the danger, and only a yes sends confirmed: true', async () => {
     // covers: Test-1427
     open()
     draw()
-    const auto = screen.getByRole('radio', { name: 'Auto' })
-    fireEvent.click(auto)
+    fireEvent.click(pick('Auto'))
     const dialog = await screen.findByRole('alertdialog')
     expect(dialog.textContent).toContain('cannot be recovered because there is no trash')
     expect(dialog.textContent).toContain('turns off when you restart the app')
@@ -249,7 +378,7 @@ describe('approval mode', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: en['common.cancel'] }))
     expect(api.calls('agent:set-preset')).toEqual([])
 
-    fireEvent.click(auto)
+    fireEvent.click(pick('Auto'))
     fireEvent.click(
       within(await screen.findByRole('alertdialog')).getByRole('button', {
         name: en['agent.confirm.proceed']
@@ -274,11 +403,15 @@ describe('approval mode', () => {
     expect(screen.getByTestId('agent-panel').getAttribute('data-unsafe')).toBe('true')
   })
 
-  it('moves between the modes with the arrow keys', () => {
-    // covers: Test-1594
+  it('opens from the keyboard on the first mode and moves with the arrow keys', async () => {
+    // covers: Test-1594, Test-1689
     open({ policy: { preset: 'all', overrides: {} } })
     draw()
-    fireEvent.keyDown(screen.getByRole('radio', { name: 'Ask all' }), { key: 'ArrowRight' })
+    const user = userEvent.setup()
+    screen.getByRole('button', { name: `${en['agent.mode']}: Ask all` }).focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(document.activeElement?.textContent).toContain('Ask all'))
+    await user.keyboard('{ArrowDown}{Enter}')
     expect(api.calls('agent:set-preset')).toEqual([['edit']])
   })
 })
@@ -292,8 +425,8 @@ describe('session allowances', () => {
     api = stubAgentApi({ 'agent:revoke-grant': true, 'agent:grants': [] })
     draw()
     const chips = within(screen.getByRole('list', { name: en['agent.grants'] }))
-    expect(chips.getByText('Uploading · me@nas:21:/photos')).toBeTruthy()
-    fireEvent.click(chips.getByRole('button', { name: /Stop allowing: Uploading/ }))
+    expect(chips.getByText('Upload · me@nas:21:/photos')).toBeTruthy()
+    fireEvent.click(chips.getByRole('button', { name: /Stop allowing: Upload/ }))
     await waitFor(() => expect(api.calls('agent:revoke-grant')).toEqual([['g1']]))
     await waitFor(() => expect(screen.queryByRole('list', { name: en['agent.grants'] })).toBeNull())
   })
@@ -373,12 +506,12 @@ describe('session allowance chips', () => {
     const chips = screen.getByRole('list', { name: en['agent.grants'] })
     const copy = within(chips).getByText(/in\\u\{202E\}fdp/)
     expect(copy.textContent).toBe(
-      `${en['agent.action.copy_between_servers']} · a@x:21:/in\\u{202E}fdp · from b@y:21:/out`
+      `${en['agent.step.copy_between_servers']} · a@x:21:/in\\u{202E}fdp · from b@y:21:/out`
     )
     expect(copy.getAttribute('title')).toBe(copy.textContent)
     expect(chips.textContent).not.toContain('\u202E')
     expect(within(chips).getByText(/from \/Users\/me\/Pictures/).textContent).toBe(
-      `${en['agent.action.upload']} · a@x:21:/photos · from /Users/me/Pictures`
+      `${en['agent.step.upload']} · a@x:21:/photos · from /Users/me/Pictures`
     )
   })
 })
@@ -519,7 +652,9 @@ describe('provider switch and language', () => {
     useSettingsStore.setState({ language: 'ko' })
     open()
     draw()
-    expect(screen.getByRole('radio', { name: ko['agent.mode.edit'] })).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: `${ko['agent.mode']}: ${ko['agent.mode.all']}` })
+    ).toBeTruthy()
     expect(screen.getByPlaceholderText(ko['agent.placeholder'])).toBeTruthy()
   })
 
