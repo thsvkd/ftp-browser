@@ -137,6 +137,60 @@ describe('LocalFileSystem', () => {
 
       await expect(fs.access(dest)).rejects.toThrow()
     })
+
+    it('keeps the file it was told to overwrite when the copy is cancelled or fails', async () => {
+      // covers: Test-1651
+      const src = path.join(tmpDir, 'big.bin')
+      const dest = path.join(tmpDir, 'mine.bin')
+      await fs.writeFile(src, Buffer.alloc(512 * 1024, 1))
+      await fs.writeFile(dest, 'mine')
+
+      const copy = (from: string, cancel: boolean): Promise<void> =>
+        localFs.copyFileWithProgress(
+          from,
+          dest,
+          () => undefined,
+          () => cancel
+        )
+      await expect(copy(src, true)).rejects.toThrow('cancelled')
+      expect(await fs.readFile(dest, 'utf8')).toBe('mine')
+      await expect(copy(path.join(tmpDir, 'missing.bin'), false)).rejects.toThrow('ENOENT')
+      expect(await fs.readFile(dest, 'utf8')).toBe('mine')
+      // 받다 만 임시 파일도 남기지 않는다
+      expect((await fs.readdir(tmpDir)).sort()).toEqual(['big.bin', 'mine.bin'])
+
+      await copy(src, false)
+      expect((await fs.stat(dest)).size).toBe(512 * 1024)
+      expect((await fs.readdir(tmpDir)).sort()).toEqual(['big.bin', 'mine.bin'])
+    })
+
+    it.skipIf(process.platform === 'win32')(
+      'writes through a link to a file and leaves a read-only file alone',
+      async () => {
+        // covers: Test-1652
+        const src = path.join(tmpDir, 'src.txt')
+        const real = path.join(tmpDir, 'real.txt')
+        const link = path.join(tmpDir, 'link.txt')
+        await fs.writeFile(src, 'new')
+        await fs.writeFile(real, 'old')
+        await fs.symlink(real, link)
+        const copy = (dest: string): Promise<void> =>
+          localFs.copyFileWithProgress(
+            src,
+            dest,
+            () => undefined,
+            () => false
+          )
+        await copy(link)
+        expect((await fs.lstat(link)).isSymbolicLink()).toBe(true)
+        expect(await fs.readFile(real, 'utf8')).toBe('new')
+
+        await fs.writeFile(real, 'locked')
+        await fs.chmod(real, 0o444)
+        await expect(copy(real)).rejects.toThrow('EACCES')
+        expect(await fs.readFile(real, 'utf8')).toBe('locked')
+      }
+    )
   })
 
   describe('delete', () => {
