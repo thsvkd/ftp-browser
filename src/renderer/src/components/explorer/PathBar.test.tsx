@@ -47,6 +47,8 @@ afterEach(() => {
 })
 
 const pathNav = (): HTMLElement => screen.getByRole('navigation', { name: en['path.label'] })
+/** 목록 요소. 빈 폴더에서는 listbox 역할이 없어 id로 찾는다. */
+const listId = (): string => `explorer-list-${activeTab().id}`
 const textbox = (): HTMLElement => screen.getByRole('textbox', { name: en['path.edit'] })
 
 /** 막대 폭을 정하고(측정 줄은 하네스가 40px로 둔다) 그 위치로 다시 그린다. */
@@ -585,5 +587,71 @@ describe('PathBar — menus opened by a real click stay open', () => {
     nativeClick(within(hidden).getByRole('menuitem', { name: 'a' }))
     await settle()
     expect(activeTab().loc.path).toBe('/a')
+  })
+})
+
+describe('PathBar — focus after a mouse click', () => {
+  /** 브라우저의 마우스 클릭처럼 단추가 먼저 포커스를 받고 click(detail 1)이 온다. */
+  const mouse = (el: HTMLElement): void => {
+    act(() => el.focus())
+    fireEvent.click(el, { detail: 1 })
+  }
+  const button = (name: string): HTMLElement => screen.getByRole('button', { name })
+
+  it('hands focus back to the list so typing keeps selecting, but not for the keyboard or popups', async () => {
+    // covers: Test-1647
+    await renderAt(1200)
+    mouse(within(pathNav()).getByRole('button', { name: /root$/ }))
+    await flush()
+    expect(activeTab().loc.path).toBe('/')
+    expect(document.activeElement).toBe(listbox())
+    fireEvent.keyDown(document.activeElement!, { key: 'r' })
+    expect(activeTab().sel).toEqual(['/r.txt'])
+
+    for (const name of [
+      en['explorer.back'],
+      en['explorer.forward'],
+      en['explorer.back'],
+      en['path.up'],
+      en['toolbar.refresh'],
+      en['view.list'],
+      en['explorer.details']
+    ]) {
+      mouse(button(name))
+      await flush()
+      expect(document.activeElement, name).toBe(document.getElementById(listId()))
+    }
+
+    // "…" 메뉴의 항목도 같다. 누른 항목이 메뉴와 함께 사라져 포커스를 잃는다.
+    act(() => useTabsStore.getState().navigate(remoteLoc('/a/b/c'), { tabId: activeTab().id }))
+    await flush()
+    mouse(button(en['path.hidden']))
+    expect(document.activeElement).toBe(screen.getByRole('menu'))
+    mouse(screen.getByRole('menuitem', { name: 'a' }))
+    await flush()
+    expect(activeTab().loc.path).toBe('/a')
+    expect(document.activeElement).toBe(document.getElementById(listId()))
+
+    // 키보드로 누른 단추(detail 0)는 포커스를 지킨다: 이어서 누르거나 Tab으로 옮겨 갈 수 있다.
+    act(() => button(en['toolbar.refresh']).focus())
+    fireEvent.click(button(en['toolbar.refresh']), { detail: 0 })
+    expect(document.activeElement).toBe(button(en['toolbar.refresh']))
+
+    // 메뉴·필터 창을 여는 단추와 필터 창 안은 그쪽이 포커스를 갖는다.
+    mouse(button(en['sort.label']))
+    expect(document.activeElement).toBe(screen.getByRole('menu'))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    mouse(button(en['filter.button']))
+    const filter = screen.getByRole('dialog', { name: en['filter.menuLabel'] })
+    expect(filter.contains(document.activeElement)).toBe(true)
+    mouse(within(filter).getAllByRole('button').at(-1)!)
+    expect(filter.contains(document.activeElement)).toBe(true)
+  })
+
+  it('still puts focus in the find field opened with the mouse', async () => {
+    // covers: Test-1648
+    await renderAt(800)
+    mouse(button(en['filter.find']))
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: en['filter.find'] }))
   })
 })

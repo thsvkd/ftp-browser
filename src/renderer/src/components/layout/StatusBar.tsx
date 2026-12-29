@@ -2,6 +2,7 @@ import { Minus, Plus } from 'lucide-react'
 import { useT } from '@renderer/i18n'
 import { useTabEntries } from '@renderer/hooks/useTabEntries'
 import { TILE_MAX, TILE_MIN, TILE_STEP } from '@renderer/lib/explorerLayout'
+import { focusListAfterClick } from '@renderer/lib/focusList'
 import { cn, formatBytes } from '@renderer/lib/utils'
 import { useConnectedKeys } from '@renderer/lib/connections'
 import { useFtpStore } from '@renderer/stores/useFtpStore'
@@ -70,7 +71,11 @@ export function StatusBar(): React.JSX.Element {
       </span>
       <span className="flex-1" />
       {tab?.view === 'grid' && (
-        <span className="flex items-center gap-1.5" title={t('status.tileTooltip')}>
+        <span
+          className="flex items-center gap-1.5"
+          title={t('status.tileTooltip')}
+          onClick={focusListAfterClick}
+        >
           <button
             onClick={() => adjustTileSize(-ZOOM_STEP)}
             aria-label={t('status.tileSmaller')}

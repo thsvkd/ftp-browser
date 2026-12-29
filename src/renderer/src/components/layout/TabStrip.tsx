@@ -14,6 +14,7 @@ import { useT } from '@renderer/i18n'
 import type { Loc } from '@renderer/lib/explorerEntry'
 import { SPRING_MS, TAB_GHOST_DX, TAB_GHOST_HALF_H } from '@renderer/lib/explorerLayout'
 import { connectedKeys } from '@renderer/lib/connections'
+import { focusListAfterClick } from '@renderer/lib/focusList'
 import { loadPlaces, locLabel, sourceLabel } from '@renderer/lib/sendItems'
 import { cn } from '@renderer/lib/utils'
 import { useTabsStore, type Tab } from '@renderer/stores/useTabsStore'
@@ -328,6 +329,7 @@ export function TabStrip(): React.JSX.Element {
     <div
       ref={stripRef}
       data-tab-strip
+      onClick={focusListAfterClick}
       className="flex h-12 shrink-0 items-center gap-1 border-b border-[var(--bd)] bg-[var(--bg)] px-3"
     >
       <div

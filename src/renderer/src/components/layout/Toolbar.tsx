@@ -11,6 +11,7 @@ import { useFtpStore } from '@renderer/stores/useFtpStore'
 import { connectingKey, useServerStore } from '@renderer/stores/useServerStore'
 import { useActiveTab } from '@renderer/stores/useTabsStore'
 import { useConnStatus } from '@renderer/lib/connections'
+import { focusListAfterClick } from '@renderer/lib/focusList'
 import { useLayoutStore } from '@renderer/stores/useLayoutStore'
 import { formatPaneShortcut, type PaneSide } from '@renderer/lib/sidebarLayout'
 import { currentPlatform } from '@renderer/lib/platform'
@@ -34,7 +35,10 @@ function PaneToggle({ side }: { side: PaneSide }): React.JSX.Element {
   const shortcut = formatPaneShortcut(side, currentPlatform())
   return (
     <button
-      onClick={() => toggle(side)}
+      onClick={(e) => {
+        toggle(side)
+        focusListAfterClick(e)
+      }}
       className={btn('ghost', 'icon')}
       aria-label={t(side === 'left' ? 'panes.toggleLeft' : 'panes.toggleRight')}
       aria-expanded={!collapsed}
@@ -82,7 +86,10 @@ export function Toolbar({ onSettingsClick }: ToolbarProps): React.JSX.Element {
         <ConnectBar />
         {/* 활성 탭(로컬이든 원격이든)을 다시 읽는다. F5·Ctrl+R도 창 어디서나 같다. */}
         <button
-          onClick={reloadActiveTab}
+          onClick={(e) => {
+            reloadActiveTab()
+            focusListAfterClick(e)
+          }}
           className={btn('secondary', 'md')}
           title={t('toolbar.refreshTooltip')}
         >

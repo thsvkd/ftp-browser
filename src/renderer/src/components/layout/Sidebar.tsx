@@ -15,6 +15,7 @@ import {
 import { useT, type MessageKey } from '@renderer/i18n'
 import { locKey, sameLoc, type Loc } from '@renderer/lib/explorerEntry'
 import { SPRING_MS } from '@renderer/lib/explorerLayout'
+import { focusListAfterClick } from '@renderer/lib/focusList'
 import { connectSaved, connectToServer, loadPlaces, locLabel } from '@renderer/lib/sendItems'
 import { cn } from '@renderer/lib/utils'
 import { useFtpStore } from '@renderer/stores/useFtpStore'
@@ -90,7 +91,11 @@ function Place({
   const here = !small && !!tab && sameLoc(tab.loc, loc)
   return (
     <button
-      onClick={(e) => (e.ctrlKey || e.metaKey ? openTab(loc) : navigate(loc))}
+      onClick={(e) => {
+        if (e.ctrlKey || e.metaKey) openTab(loc)
+        else navigate(loc)
+        focusListAfterClick(e)
+      }}
       onAuxClick={(e) => e.button === 1 && openTab(loc, false)}
       onDragOver={drop.handlers.onDragOver}
       onDrop={drop.handlers.onDrop}
@@ -199,6 +204,8 @@ function ServerRow({
           if (root) {
             if (e.ctrlKey || e.metaKey) openTab(root)
             else navigate(root)
+            // 미연결 행은 포커스를 지킨다: 클릭으로 고르고 Enter로 연결한다(D8).
+            focusListAfterClick(e)
             return
           }
           // D3: 클릭은 선택만. 저장되지 않은 지금 연결 행만 예전처럼 바로 연결한다.

@@ -645,3 +645,72 @@ describe('AppShell — transfer panel', () => {
     expect(panel.closest('[data-region]')?.getAttribute('data-region')).toBe('content')
   })
 })
+
+describe('AppShell — focus after a mouse click', () => {
+  const listOf = (): HTMLElement | null =>
+    document.getElementById(`explorer-list-${useTabsStore.getState().activeId}`)
+  const sidebar = (): HTMLElement => screen.getByRole('navigation', { name: en['sidebar.label'] })
+
+  it('hands focus back to the active list from the tabs, sidebar, toolbar, list header and zoom', async () => {
+    // covers: Test-1649
+    const user = userEvent.setup()
+    setConnection('me@nas.local:21', 'connected')
+    render(<AppShell />)
+    await waitFor(() => expect(useTabsStore.getState().tabs).toHaveLength(1))
+    act(() => {
+      useTabsStore.getState().openTab({ side: 'remote', path: '/', server: 'me@nas.local:21' })
+    })
+    await flush()
+    const press = async (el: HTMLElement): Promise<void> => {
+      await user.click(el)
+      await flush()
+      expect(document.activeElement, el.outerHTML.slice(0, 120)).toBe(listOf())
+    }
+
+    // 다른 탭: 목록이 새로 그려진다. 이어 친 글자가 그 목록의 항목을 고른다.
+    await press(screen.getByRole('tab', { name: /^Downloads/ }))
+    expect(activeTab().loc.path).toBe(HOME)
+    await user.keyboard('a')
+    expect(activeTab().sel).toEqual([`${HOME}\\a.txt`])
+    // 이미 활성인 탭, 새 탭 메뉴의 항목(＋로 포커스가 돌아가지 않는다), 탭 닫기
+    await press(screen.getByRole('tab', { name: /^Downloads/ }))
+    await user.click(screen.getByRole('button', { name: en['tabs.new'] }))
+    await press(await screen.findByRole('menuitem', { name: new RegExp(en['tabs.duplicate']) }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(document.activeElement).toBe(listOf())
+    expect(useTabsStore.getState().tabs).toHaveLength(3)
+    await press(screen.getAllByRole('button', { name: /^Close Downloads tab/ })[1])
+    expect(useTabsStore.getState().tabs).toHaveLength(2)
+
+    // 사이드바: 연결된 서버의 행과 그 최근 폴더
+    await press(within(sidebar()).getByRole('button', { name: /^me@nas\.local/ }))
+    await press(within(sidebar()).getAllByRole('button', { name: /^photos/ })[0])
+    expect(activeTab().loc.path).toBe('/photos')
+
+    await press(screen.getAllByRole('button', { name: en['toolbar.refresh'] })[0])
+    await press(screen.getByRole('button', { name: en['panes.toggleRight'] }))
+    await press(screen.getByRole('button', { name: en['status.tileLarger'] }))
+    await press(screen.getByRole('button', { name: en['view.list'] }))
+    await press(within(screen.getByRole('table')).getByRole('button', { name: en['file.size'] }))
+  })
+
+  it('keeps focus on an unconnected server row, where Enter connects, and on a button pressed by key', async () => {
+    // covers: Test-1650
+    const user = userEvent.setup()
+    const nas = { id: 1, name: 'NAS', host: 'nas.local', port: 21, username: 'me' }
+    h.handlers['ftp:getRecentServers'] = () => ({
+      success: true,
+      data: [{ ...nas, hasPassword: false, secure: false }]
+    })
+    render(<AppShell />)
+    await waitFor(() => expect(useTabsStore.getState().tabs).toHaveLength(1))
+    const row = await within(sidebar()).findByRole('button', { name: /^NAS/ })
+    await user.click(row)
+    expect(document.activeElement).toBe(row)
+
+    const larger = screen.getByRole('button', { name: en['status.tileLarger'] })
+    act(() => larger.focus())
+    await user.keyboard('{Enter}')
+    expect(document.activeElement).toBe(larger)
+  })
+})
