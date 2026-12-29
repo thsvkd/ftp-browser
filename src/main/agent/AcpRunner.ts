@@ -3,13 +3,19 @@ import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { createRequire } from 'module'
 import { dirname, join } from 'path'
 import { Readable, Writable } from 'stream'
-import type { ClientConnection, StopReason } from '@agentclientprotocol/sdk'
+import type {
+  ClientConnection,
+  ContentBlock,
+  SessionConfigOption,
+  StopReason
+} from '@agentclientprotocol/sdk'
+import { summarizeTarget } from '../mcp/agentActivity'
 import { CARD_EXPIRES_MS } from '../mcp/approvalGate'
 import { decidePermission, SERVER_NAME, type AgentProvider } from './acpPolicy'
 import { agentEnv } from './agentEnv'
 import type { CliName } from './cliLocator'
 import type { LoginState } from './cliAuth'
-import type { RunnerEvent } from '@shared/types/agent'
+import type { AgentOption, AgentOptionKind, RunnerEvent } from '@shared/types/agent'
 
 export type { AgentProvider, RunnerEvent }
 
@@ -54,6 +60,60 @@ const AUTH_REQUIRED = -32000
 const START_TIMEOUT_MS = 60_000
 const CANCEL_GRACE_MS = 10_000
 const KILL_GRACE_MS = 2_000
+const OPTION_TIMEOUT_MS = 5_000
+
+export type OptionPrefs = Partial<Record<AgentOptionKind, string>>
+/**
+ * 사용자가 고른 값이 없을 때의 모델과 깊이(agent-experience E4). 파일 관리는 가벼운 모델로 충분하고, 무거운 기본
+ * 모델은 단순한 질문에도 첫 글자까지 두 배쯤 걸렸다.
+ */
+const DEFAULT_OPTIONS: Record<AgentProvider, OptionPrefs> = {
+  claude: { model: 'sonnet', effort: 'low' },
+  codex: {}
+}
+/** 보이고 바꿀 수 있는 설정의 범주. 권한 방식(`mode`)은 여기에 없으므로 알리지도 바꾸지도 않는다. */
+const OPTION_KIND: Record<string, AgentOptionKind> = { model: 'model', thought_level: 'effort' }
+
+type KnownOption = AgentOption & { configId: string }
+function readOptions(config: SessionConfigOption[] | null | undefined): KnownOption[] {
+  const found: KnownOption[] = []
+  for (const o of config ?? []) {
+    const kind = Object.hasOwn(OPTION_KIND, o.category ?? '') ? OPTION_KIND[o.category!] : undefined
+    if (!kind || o.type !== 'select' || found.some((f) => f.kind === kind)) continue
+    const choices = o.options.flatMap((c) => ('options' in c ? c.options : [c]))
+    found.push({
+      kind,
+      configId: o.id,
+      value: o.currentValue,
+      choices: choices.map(({ value, name, description }) => ({
+        value,
+        name,
+        ...(description ? { description } : {})
+      }))
+    })
+  }
+  return found
+}
+
+/**
+ * 우리 MCP 도구의 이름과 대상(agent-experience E10). Claude는 이름을 `mcp__서버__도구`로, Codex는 입력에 서버와
+ * 도구로 알린다. 다른 도구의 입력은 읽지 않는다.
+ */
+function ownCall(u: { _meta?: unknown; rawInput?: unknown }): { tool?: string; target?: string } {
+  const raw = (u.rawInput ?? {}) as Record<string, unknown>
+  const meta = u._meta as { claudeCode?: { toolName?: unknown } } | null | undefined
+  const name = (u as { name?: unknown }).name ?? meta?.claudeCode?.toolName
+  const prefix = `mcp__${SERVER_NAME}__`
+  if (typeof name === 'string')
+    return name.startsWith(prefix)
+      ? { tool: name.slice(prefix.length), target: summarizeTarget(raw) }
+      : {}
+  if (typeof raw.tool === 'string')
+    return raw.server === SERVER_NAME
+      ? { tool: raw.tool, target: summarizeTarget((raw.arguments ?? {}) as typeof raw) }
+      : {}
+  return {}
+}
 
 /** Claude는 B5의 `_meta` 3종이 없으면 기본이 모든 권한 허용이다. 항상 보낸다. */
 const CLAUDE_META = {
@@ -181,8 +241,14 @@ const errorCode = (e: unknown): number | undefined =>
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 export function createAcpRunner(deps: RunnerDeps): {
-  start(): Promise<StartResult>
-  send(text: string): Promise<SendResult>
+  /** `prefs`는 저장된 모델·깊이다. 없는 것은 앱의 처음 값, 어댑터가 모르는 값은 어댑터의 기본값이 된다. */
+  start(prefs?: OptionPrefs): Promise<StartResult>
+  /** `context`는 메시지 앞에 따로 붙는 화면 정보다(E3) */
+  send(text: string, context?: string | null): Promise<SendResult>
+  /** 도는 턴에 메시지를 끼워 넣는다. 턴이 받지 못했으면 false다(E6). */
+  steer(text: string, context?: string | null): Promise<boolean>
+  /** 알린 값 가운데 하나로 바꾸고 바뀐 목록을 돌려준다 */
+  setOption(kind: AgentOptionKind, value: string): Promise<AgentOption[]>
   cancel(): Promise<void>
   dispose(): void
 } {
@@ -198,6 +264,34 @@ export function createAcpRunner(deps: RunnerDeps): {
   let cancelled = false
   let abortTurn: ((e: Error) => void) | null = null
   let graceTimer: ReturnType<typeof setTimeout> | null = null
+  let options: KnownOption[] = []
+  let canSteer = false
+  // 어댑터가 도구의 이름을 첫 이벤트에만 싣는다: 뒤따르는 갱신이 우리 도구의 것인지 기억한다
+  const ownTools = new Set<string>()
+
+  const publicOptions = (): AgentOption[] =>
+    options.map(({ kind, value, choices }) => ({ kind, value, choices }))
+  const setOptions = (config: SessionConfigOption[] | null | undefined): void => {
+    options = readOptions(config)
+    onEvent({ type: 'options', options: publicOptions() })
+  }
+  const applyOption = async (kind: AgentOptionKind, value: string): Promise<void> => {
+    const option = options.find((o) => o.kind === kind)
+    const connection = conn
+    if (!connection || !sessionId || !option?.choices.some((c) => c.value === value))
+      throw new Error('This setting is not offered by the agent.')
+    const res = await withTimeout(
+      connection.agent.request('session/set_config_option', {
+        sessionId,
+        configId: option.configId,
+        value
+      }),
+      OPTION_TIMEOUT_MS
+    )
+    if (conn === connection) setOptions(res.configOptions)
+  }
+  const promptOf = (text: string, context?: string | null): ContentBlock[] =>
+    [context, text].flatMap((t) => (t ? [{ type: 'text', text: t }] : []))
 
   const teardown = (): void => {
     const c = conn
@@ -229,7 +323,7 @@ export function createAcpRunner(deps: RunnerDeps): {
     return { ok: false, code: 'START_FAILED', message: 'The agent was closed while starting.' }
   }
 
-  async function doStart(): Promise<StartResult> {
+  async function doStart(prefs: OptionPrefs): Promise<StartResult> {
     const cli = deps.locate(cliName)
     if (!cli) {
       return {
@@ -293,14 +387,28 @@ export function createAcpRunner(deps: RunnerDeps): {
         .onNotification('session/update', ({ params }) => {
           const u = params.update
           if (u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text') {
-            onEvent({ type: 'text', text: u.content.text })
+            onEvent({
+              type: 'text',
+              text: u.content.text,
+              ...(u.messageId ? { messageId: u.messageId } : {})
+            })
           } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+            const { tool, target } = ownCall(u)
+            if (tool) ownTools.add(u.toolCallId)
             onEvent({
               type: 'tool',
               id: u.toolCallId,
               title: u.title ?? undefined,
-              status: u.status ?? undefined
+              status: u.status ?? undefined,
+              tool,
+              target:
+                target ??
+                (ownTools.has(u.toolCallId) && u.rawInput
+                  ? summarizeTarget(u.rawInput as Record<string, unknown>)
+                  : undefined)
             })
+          } else if (u.sessionUpdate === 'config_option_update') {
+            setOptions(u.configOptions)
           }
         })
       const connection = app.connect(stream)
@@ -312,10 +420,12 @@ export function createAcpRunner(deps: RunnerDeps): {
         Promise.race([
           spawnFailed,
           (async () => {
-            await connection.agent.request('initialize', {
+            const init = await connection.agent.request('initialize', {
               protocolVersion: sdk.PROTOCOL_VERSION,
               clientCapabilities: {}
             })
+            const steering = init._meta?.steering as { supported?: unknown } | undefined
+            canSteer = steering?.supported === true
             // `sessionId`는 session/new가 답하기 전에도 세션이 권한을 물을 수 있어 먼저 받아 둔다
             return connection.agent.request('session/new', {
               cwd: launch.cwd,
@@ -336,6 +446,16 @@ export function createAcpRunner(deps: RunnerDeps): {
       // `dispose()`와 어댑터 종료는 `teardown()`이 연결을 비운다. 응답과 맞붙으면 정리된 연결에 성공을 적을 수 있다.
       if (conn !== connection) return startFailed()
       sessionId = session.sessionId
+      setOptions(session.configOptions)
+      // 모델이 먼저다: 고를 수 있는 깊이는 모델마다 다르다
+      for (const kind of ['model', 'effort'] as const) {
+        const want = prefs[kind] ?? DEFAULT_OPTIONS[provider][kind]
+        const option = options.find((o) => o.kind === kind)
+        // 설정은 대화를 여는 데 꼭 필요하지 않다: 모르는 값과 실패는 어댑터의 기본값으로 둔다
+        if (want && option?.value !== want && option?.choices.some((c) => c.value === want))
+          await applyOption(kind, want).catch(() => undefined)
+      }
+      if (conn !== connection) return startFailed()
       onEvent({ type: 'state', state: 'ready' })
       return { ok: true }
     } catch (e) {
@@ -349,13 +469,34 @@ export function createAcpRunner(deps: RunnerDeps): {
   }
 
   return {
-    start() {
+    start(prefs = {}) {
+      // 여는 중에는 세션 id가 있어도 설정을 적용하는 중일 수 있다
+      if (starting) return starting
       if (sessionId) return Promise.resolve<StartResult>({ ok: true })
-      starting ??= doStart().finally(() => (starting = null))
+      starting = doStart(prefs).finally(() => (starting = null))
       return starting
     },
 
-    async send(text) {
+    async setOption(kind, value) {
+      await applyOption(kind, value)
+      return publicOptions()
+    },
+
+    async steer(text, context) {
+      if (!conn || !sessionId || !running || cancelled || !canSteer) return false
+      try {
+        const res = (await conn.agent.request('_session/steering', {
+          sessionId,
+          prompt: promptOf(text, context),
+          _meta: { steering: { idleBehavior: 'promptRequired' } }
+        })) as { outcome?: unknown } | null
+        return res?.outcome === 'injected'
+      } catch {
+        return false
+      }
+    },
+
+    async send(text, context) {
       const agent = conn?.agent
       if (!agent || !sessionId)
         return { ok: false, code: 'NOT_RUNNING', message: 'The agent is not running.' }
@@ -368,7 +509,7 @@ export function createAcpRunner(deps: RunnerDeps): {
       ended.catch(() => undefined)
       try {
         const res = await Promise.race([
-          agent.request('session/prompt', { sessionId, prompt: [{ type: 'text', text }] }),
+          agent.request('session/prompt', { sessionId, prompt: promptOf(text, context) }),
           ended
         ])
         return { ok: true, stopReason: res.stopReason }

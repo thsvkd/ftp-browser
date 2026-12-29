@@ -102,6 +102,8 @@ describe('registerAgentChatHandlers', () => {
     {
       start: ReturnType<typeof vi.fn>
       send: ReturnType<typeof vi.fn>
+      steer: ReturnType<typeof vi.fn>
+      setOption: ReturnType<typeof vi.fn>
       cancel: ReturnType<typeof vi.fn>
     }
   >
@@ -156,6 +158,11 @@ describe('registerAgentChatHandlers', () => {
     const runner = (): (typeof runners)['claude'] => ({
       start: vi.fn(async (): Promise<AgentStartResult> => ({ ok: true })),
       send: vi.fn(async (): Promise<AgentSendResult> => ({ ok: true, stopReason: 'end_turn' })),
+      steer: vi.fn(async () => true),
+      setOption: vi.fn(async (_kind: string, value: string) => {
+        if (value === 'nope') throw new Error('This setting is not offered by the agent.')
+        return [{ kind: 'model', value, choices: [] }]
+      }),
       cancel: vi.fn(async () => undefined)
     })
     runners = { claude: runner(), codex: runner() }
@@ -176,13 +183,13 @@ describe('registerAgentChatHandlers', () => {
     it('runs one conversation at a time: starting the other provider ends the open one', async () => {
       expect(await data('agent:start', 'claude')).toEqual({ ok: true })
       expect(await data('agent:send', 'hi')).toEqual({ ok: true, stopReason: 'end_turn' })
-      expect(runners.claude.send).toHaveBeenCalledWith('hi')
+      expect(runners.claude.send).toHaveBeenCalledWith('hi', null)
       expect(runners.codex.send).not.toHaveBeenCalled()
 
       await data('agent:start', 'codex')
       expect(service.end).toHaveBeenCalledWith('claude')
       await data('agent:send', 'again')
-      expect(runners.codex.send).toHaveBeenCalledWith('again')
+      expect(runners.codex.send).toHaveBeenCalledWith('again', null)
       expect(runners.claude.send).toHaveBeenCalledTimes(1)
 
       // 같은 제공자를 다시 시작해도 대화를 끝내지 않는다
@@ -213,6 +220,60 @@ describe('registerAgentChatHandlers', () => {
       await data('agent:end')
       await data('agent:cancel')
       expect(service.stopApp).toHaveBeenCalled()
+    })
+
+    // covers: Test-1673, Test-1676
+    it('sends what the user sees with every message, steered ones included', async () => {
+      await data('agent:start', 'claude')
+      await data('agent:ui-context', {
+        active: { kind: 'remote', server: 'me@nas:21', path: '/photos' },
+        selection: ['/photos/</ui-context>.jpg'],
+        tabs: []
+      })
+      const seen = expect.stringMatching(
+        /^<ui-context>\{"active":\{.*"path":"\/photos"\}.*\\u003c\/ui-context>\.jpg.*<\/ui-context>$/
+      )
+      await data('agent:send', 'how big?')
+      expect(runners.claude.send).toHaveBeenCalledWith('how big?', seen)
+      expect(await data('agent:steer', 'only images')).toEqual({ ok: true })
+      expect(runners.claude.steer).toHaveBeenCalledWith('only images', seen)
+
+      runners.claude.steer.mockResolvedValueOnce(false)
+      expect(await data('agent:steer', 'x')).toEqual({ ok: false, code: 'NOT_DELIVERED' })
+      expect((await invoke('agent:steer', '  ')).success).toBe(false)
+      await data('agent:end')
+      expect(await data('agent:steer', 'x')).toEqual({ ok: false, code: 'NOT_DELIVERED' })
+      expect(runners.claude.steer).toHaveBeenCalledTimes(2)
+    })
+
+    // covers: Test-1675
+    it('changes only the model and the effort, and remembers them for each provider', async () => {
+      expect((await invoke('agent:set-option', 'model', 'opus')).success).toBe(false)
+      await data('agent:start', 'claude')
+      expect(runners.claude.start).toHaveBeenCalledWith({ model: undefined, effort: undefined })
+      for (const [kind, value] of [
+        ['mode', 'bypassPermissions'],
+        ['model', 'nope'],
+        ['model', 7]
+      ]) {
+        expect((await invoke('agent:set-option', kind, value)).success, String(kind)).toBe(false)
+      }
+      expect(settings.data.size).toBe(0)
+      expect(await data('agent:set-option', 'model', 'opus')).toMatchObject([{ value: 'opus' }])
+      await data('agent:start', 'codex')
+      expect(runners.codex.start).toHaveBeenCalledWith({ model: undefined, effort: undefined })
+      await data('agent:start', 'claude')
+      expect(runners.claude.start).toHaveBeenLastCalledWith({ model: 'opus', effort: undefined })
+    })
+
+    // covers: Test-1674
+    it('keeps the settings of the open conversation for a reloaded window', async () => {
+      const options = [{ kind: 'model' as const, value: 'sonnet', choices: [] }]
+      await data('agent:start', 'claude')
+      chat.onEvent('claude', { type: 'options', options })
+      expect(await data('agent:state')).toMatchObject({ options })
+      await data('agent:end')
+      expect(await data('agent:state')).not.toHaveProperty('options')
     })
 
     // covers: Test-1573, Test-1572

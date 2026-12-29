@@ -36,6 +36,8 @@ export const RISK_OF: Record<string, StaticRisk> = {
   local_read_text_file: 'upload',
   read_text_file: 'read',
   search: 'read',
+  directory_size: 'read',
+  local_directory_size: 'read',
   copy_between_servers: 'upload',
   cancel_jobs: 'write',
   retry_jobs: 'write',

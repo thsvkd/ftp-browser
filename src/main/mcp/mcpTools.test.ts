@@ -64,6 +64,7 @@ const TOOL_TABLE: ReadonlyArray<
   ['delete', 'delete', true],
   ['read_text_file', 'read', true],
   ['search', 'read', true],
+  ['directory_size', 'read', true],
   ['copy_between_servers', 'upload', true, COPY_RISK_LINE],
   ['cancel_jobs', 'write', false],
   ['retry_jobs', 'write', false],
@@ -85,7 +86,7 @@ const RISK_HINTS = {
 }
 
 describe('tools/list', () => {
-  it('lists exactly the 18 tools, each with the annotations of its risk', async () => {
+  it('lists exactly the 19 tools, each with the annotations of its risk', async () => {
     // covers: Test-450
     const { tools } = await client.listTools()
 
@@ -97,7 +98,7 @@ describe('tools/list', () => {
     }
   })
 
-  it('shows the 6 local tools and get_ui_context only to the built-in agent', async () => {
+  it('shows the 7 local tools and get_ui_context only to the built-in agent', async () => {
     // covers: Test-1398
     const builtin = createHarness({ audience: 'builtin' })
     const builtinClient = await connectClient(builtin.deps)
@@ -111,11 +112,12 @@ describe('tools/list', () => {
       'local_copy',
       'local_create_directory',
       'local_delete',
+      'local_directory_size',
       'local_list_directory',
       'local_read_text_file',
       'local_rename'
     ])
-    expect(names).toHaveLength(external.length + 7)
+    expect(names).toHaveLength(external.length + 8)
   })
 
   it('starts every description with its risk line and calls remote content untrusted', async () => {
@@ -134,7 +136,9 @@ describe('tools/list', () => {
     // covers: Test-1350
     const { tools } = await client.listTools()
     const labels: Record<string, string> = en
-    for (const { name } of tools) expect(labels[`agent.action.${name}`], name).toBeTruthy()
+    for (const { name } of tools)
+      for (const kind of ['action', 'step'])
+        expect(labels[`agent.${kind}.${name}`], `${kind} ${name}`).toBeTruthy()
     expect(client.getInstructions()).toContain('STOPPED_BY_USER')
   })
 })
@@ -439,6 +443,7 @@ describe('errors and safety', () => {
     for (const path of bad) {
       for (const [name, args] of [
         ['list_directory', { path }],
+        ['directory_size', { path }],
         ['get_image_previews', { paths: [path] }],
         ['connect', { server: 1, path }],
         ['create_directory', { path }],
@@ -583,7 +588,7 @@ describe('several connections', () => {
     }
     const connect = serverOf('connect')
 
-    expect(tools).toHaveLength(18)
+    expect(tools).toHaveLength(19)
     expect(connect.anyOf).toEqual([
       expect.objectContaining({ type: 'integer' }),
       expect.objectContaining({ type: 'string' })
@@ -599,6 +604,7 @@ describe('several connections', () => {
       'disconnect',
       'read_text_file',
       'search',
+      'directory_size',
       'copy_between_servers',
       'chmod'
     ]) {

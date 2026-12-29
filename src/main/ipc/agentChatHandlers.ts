@@ -7,10 +7,13 @@ import type {
   AgentChatState,
   AllowedFolders,
   AgentLoginResult,
+  AgentOption,
+  AgentOptionKind,
   AgentProvider,
   AgentSendResult,
   AgentStartResult,
   AgentStatus,
+  AgentSteerResult,
   LoginState,
   ApprovalRequest,
   Policy,
@@ -24,7 +27,7 @@ import type { AgentService } from '../agent/agentService'
 import { AgentError } from '../mcp/agentOps'
 import type { ApprovalGate, SettingsStore } from '../mcp/approvalGate'
 import { localGuard } from '../mcp/localPolicy'
-import type { UiContextStore } from '../mcp/uiContext'
+import { uiContextBlock, type UiContextStore } from '../mcp/uiContext'
 import { ipcError } from '../utils/errorClassifier'
 
 export const ALLOWED_FOLDERS_KEY = 'agent.allowedFolders'
@@ -33,6 +36,10 @@ const MAX_FOLDERS = 50
 const MAX_MESSAGE = 100_000
 const PROVIDERS: readonly AgentProvider[] = ['claude', 'codex']
 const PRESETS: readonly Preset[] = ['all', 'edit', 'auto']
+/** 렌더러가 바꿀 수 있는 세션 설정. 권한 방식은 없다(agent-experience E4). */
+const OPTION_KINDS: readonly AgentOptionKind[] = ['model', 'effort']
+const optionKey = (provider: AgentProvider, kind: AgentOptionKind): string =>
+  `agent.${provider}.${kind}`
 const RISKS: readonly Risk[] = ['read', 'write', 'upload', 'overwrite', 'delete']
 
 /**
@@ -63,7 +70,7 @@ export function createEventFilter(): (event: RunnerEvent) => RunnerEvent | null 
       atLineStart = line.endsWith('\n')
       if (atLineStart) inNotice = false
     }
-    return kept ? { type: 'text', text: kept } : null
+    return kept ? { ...event, text: kept } : null
   }
 }
 
@@ -146,6 +153,8 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
   const { service, gate, settings, broadcast } = deps
   let active: AgentProvider | null = null
   let lastState: AgentChatState['state'] = null
+  let options: AgentOption[] = []
+  let used = false
   let login: AbortController | null = null
   const filters = new Map<AgentProvider, ReturnType<typeof createEventFilter>>()
 
@@ -169,6 +178,8 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     if (active) service.end(active)
     active = null
     lastState = null
+    options = []
+    used = false
   }
   const end = (): void => {
     login?.abort()
@@ -230,14 +241,38 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     const p = oneOf(PROVIDERS, provider, 'provider')
     if (active && active !== p) endCurrent()
     active = p
-    return service.runner(p).start()
+    return service.runner(p).start({
+      model: settings.get(optionKey(p, 'model')),
+      effort: settings.get(optionKey(p, 'effort'))
+    })
   })
-  handle('agent:send', async (text: unknown): Promise<AgentSendResult> => {
+  const message = (text: unknown): string => {
     if (typeof text !== 'string' || text.trim() === '' || text.length > MAX_MESSAGE) {
       throw new Error('Send a message of 1 to 100,000 characters.')
     }
+    return text
+  }
+  // 보낼 때마다 지금 화면을 붙인다: 모델이 "이 폴더"를 알려고 도구를 먼저 부르지 않는다(E3)
+  const seen = (): string | null => uiContextBlock(deps.uiContext.get())
+  handle('agent:send', async (text: unknown): Promise<AgentSendResult> => {
+    const body = message(text)
     if (!active) return { ok: false, code: 'NOT_RUNNING', message: 'No conversation is open.' }
-    return service.runner(active).send(text)
+    used = true
+    return service.runner(active).send(body, seen())
+  })
+  handle('agent:steer', async (text: unknown): Promise<AgentSteerResult> => {
+    const body = message(text)
+    const taken = active !== null && (await service.runner(active).steer(body, seen()))
+    return taken ? { ok: true } : { ok: false, code: 'NOT_DELIVERED' }
+  })
+  handle('agent:set-option', async (kind: unknown, value: unknown): Promise<AgentOption[]> => {
+    const k = oneOf(OPTION_KINDS, kind, 'setting')
+    const provider = active
+    if (typeof value !== 'string' || !provider) throw new Error('Invalid setting.')
+    // 구동기가 어댑터가 알린 값인지 확인한다: 받아들여진 값만 저장한다
+    const changed = await service.runner(provider).setOption(k, value)
+    settings.set(optionKey(provider, k), value)
+    return changed
   })
   handle('agent:cancel', async (): Promise<void> => {
     if (active) await service.runner(active).cancel()
@@ -246,7 +281,13 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
   handle('agent:end', (): void => endCurrent())
   handle(
     'agent:state',
-    (): AgentChatState => ({ provider: active, state: lastState, running: lastState === 'running' })
+    (): AgentChatState => ({
+      provider: active,
+      state: lastState,
+      running: lastState === 'running',
+      ...(used ? { used } : {}),
+      ...(options.length > 0 ? { options } : {})
+    })
   )
 
   handle('agent:approval-respond', (id: unknown, answer: unknown): boolean => {
@@ -319,6 +360,7 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
       if (!filter) filters.set(provider, (filter = createEventFilter()))
       const shown = filter(event)
       if (event.type === 'state') lastState = event.state
+      if (event.type === 'options') options = event.options
       if (shown) broadcast('agent:runner-event', { provider, event: shown })
     },
     allowedRoots: () => [...deps.defaultFolders(), ...storedFolders()],

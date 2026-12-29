@@ -65,6 +65,8 @@ type InvokeChannel =
   | 'agent:logout'
   | 'agent:start'
   | 'agent:send'
+  | 'agent:steer'
+  | 'agent:set-option'
   | 'agent:cancel'
   | 'agent:end'
   | 'agent:state'
