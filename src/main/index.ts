@@ -21,7 +21,7 @@ import {
 } from './ipc/mcpHandlers'
 import { McpService } from './mcp/McpService'
 import { createAgentService } from './agent/agentService'
-import { endChatWhenWindowCloses, registerAgentChatHandlers } from './ipc/agentChatHandlers'
+import { registerAgentChatHandlers } from './ipc/agentChatHandlers'
 import { createMcpToolServer, type McpToolDeps } from './mcp/mcpTools'
 import { createApprovalGate, dbSettings } from './mcp/approvalGate'
 import { createUiContextStore } from './mcp/uiContext'
@@ -36,6 +36,7 @@ import { CacheManager } from './thumbnail/CacheManager'
 import { ThumbnailGenerator } from './thumbnail/ThumbnailGenerator'
 import { registerDevtools } from './debug/devtools'
 import { applyApplicationMenu } from './menu/appMenu'
+import { hideOnCloseOnMac } from './windowLifecycle'
 import { UpdateManager, isAutomaticUpdateSupported } from './update/UpdateManager'
 import { autoUpdater } from 'electron-updater'
 import {
@@ -57,6 +58,10 @@ if (smokeTestEnabled && smokeUserDataPath) {
 }
 
 let mainWindow: BrowserWindow | null = null
+let isQuitting = false
+app.on('before-quit', () => {
+  isQuitting = true
+})
 
 function createWindow(): BrowserWindow {
   mainWindow = new BrowserWindow({
@@ -78,6 +83,7 @@ function createWindow(): BrowserWindow {
   mainWindow.on('ready-to-show', () => {
     if (!smokeTestEnabled) mainWindow?.show()
   })
+  hideOnCloseOnMac(mainWindow, process.platform, () => isQuitting)
 
   if (smokeTestEnabled) {
     startPackagedSmokeTest(mainWindow.webContents, {
@@ -165,7 +171,6 @@ app.whenReady().then(() => {
 
   // 에이전트(내장 MCP 서버, ftpb)는 GUI와 같은 연결·전송 큐·파일 작업·썸네일 캐시를 쓴다(기본 꺼짐).
   // 도구마다 대상 연결을 고른다(server 인자, 마지막 사용 연결, 유일한 연결 — multi-connection MC18).
-  // macOS에서 다시 만든 창도 받는다
   const broadcast = (channel: string, payload: unknown): void => {
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.webContents.isDestroyed()) w.webContents.send(channel, payload)
@@ -245,9 +250,9 @@ app.whenReady().then(() => {
     protectedPaths: [app.getPath('userData')],
     broadcast
   })
-  // 창을 닫으면(처음 창과 macOS에서 다시 만든 창 모두) 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가
+  // 창을 닫으면(macOS에서 숨길 때도) 대화와 승인 카드를 끝낸다. 새로 고침은 대화를 두고 렌더러가
   // `agent:state`와 `agent:approval-pending`으로 다시 그린다.
-  endChatWhenWindowCloses(app, BrowserWindow.getAllWindows(), agentChat.end)
+  win.on('close', agentChat.end)
   app.on('will-quit', () => {
     agentChat.dispose()
     agentService.dispose()
@@ -285,8 +290,9 @@ app.whenReady().then(() => {
     setInterval(() => void updateManager.check(), UPDATE_CHECK_INTERVAL_MS)
   }
 
+  // 위의 IPC 처리기는 모두 `win` 하나에 묶여 있다. 새 창을 만들면 이벤트를 받지 못하므로 그 창을 다시 보인다.
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!win.isDestroyed()) win.show()
   })
 })
 

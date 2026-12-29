@@ -103,30 +103,13 @@ export interface AgentChat {
   onEvent(provider: AgentProvider, event: RunnerEvent): void
   /** 내장 에이전트가 바꿀 수 있는 폴더: 고정 폴더와 사용자가 더한 폴더. 탭 폴더는 `uiContext`가 따로 준다. */
   allowedRoots(): string[]
-  /** 창이 닫힐 때: 로그인과 대화를 끝내고 기다리는 카드를 닫는다. 이후 다시 만든 창도 같은 IPC를 쓴다. */
+  /**
+   * 창을 닫을 때: 로그인과 대화를 끝내고 기다리는 카드를 닫는다. macOS는 창을 숨길 뿐이라(`hideOnCloseOnMac`) 탭이
+   * 그대로 남으므로, 렌더러가 보고한 탭 위치는 지우지 않는다(같은 값은 다시 보내지 않는다).
+   */
   end(): void
   /** 앱이 끝날 때: `end`에 더해 게이트 구독을 푼다 */
   dispose(): void
-}
-
-interface ClosableWindow {
-  on(event: 'closed', listener: () => void): unknown
-}
-
-/**
- * 어느 창이든 닫히면 대화·로그인·기다리는 카드를 끝낸다(`end`). 이 앱은 창이 하나뿐이다(`window-open`은 막혀 있고
- * macOS의 `activate`는 창이 하나도 없을 때만 새로 만든다). 모든 창이 에이전트 패널과 탭 위치를 가지므로, 마지막
- * 창이나 패널을 가진 창을 따로 가리지 않고 닫히는 창마다 정리한다. 처음 창과 나중에 만든 창 모두에 붙는다.
- */
-export function endChatWhenWindowCloses(
-  app: {
-    on(event: 'browser-window-created', listener: (e: unknown, w: ClosableWindow) => void): unknown
-  },
-  existing: ClosableWindow[],
-  end: () => void
-): void {
-  for (const w of existing) w.on('closed', end)
-  app.on('browser-window-created', (_e, w) => w.on('closed', end))
 }
 
 const fail = (err: unknown): IpcResult<never> =>
@@ -191,8 +174,6 @@ export function registerAgentChatHandlers(deps: AgentChatDeps): AgentChat {
     login?.abort()
     endCurrent()
     gate.cancelAll()
-    // 닫힌 창의 탭이 다음 대화의 쓰기 허용 범위에 남지 않게 한다
-    deps.uiContext.clear()
   }
   const storedFolders = (): string[] => {
     try {
