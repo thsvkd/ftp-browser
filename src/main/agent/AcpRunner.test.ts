@@ -42,6 +42,8 @@ vi.mock('fs', async (orig) => {
   return { ...m, writeFileSync: vi.fn(m.writeFileSync) }
 })
 
+/** 실제 하위 프로세스를 기다린다: 기본 1초는 느린 CI 러너(macOS Intel)가 프로세스를 띄우는 데 모자란다 */
+const waitFor = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, 10_000)
 const MOCK = fileURLToPath(new URL('./__fixtures__/mockAcpAgent.mjs', import.meta.url))
 const MCP = { url: 'http://127.0.0.1:47821/mcp', token: 'builtin-token-xyz' }
 
@@ -360,7 +362,7 @@ describe('AcpRunner steering', () => {
     const { runner, events } = make({ scenario: 'steer' })
     await runner.start()
     const turn = runner.send('long job')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     expect(await runner.steer('only the images', '<ui-context>{}</ui-context>')).toBe(true)
     expect(first('_session/steering')?.params).toEqual({
       sessionId: 's1',
@@ -370,7 +372,7 @@ describe('AcpRunner steering', () => {
       ],
       _meta: { steering: { idleBehavior: 'promptRequired' } }
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(events).toContainEqual({ type: 'text', text: 'steered', messageId: 'm2' })
     )
     await runner.cancel()
@@ -385,7 +387,7 @@ describe('AcpRunner steering', () => {
       await runner.start()
       expect(await runner.steer('no turn yet', null)).toBe(false)
       const turn = runner.send('long job')
-      await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+      await waitFor(() => expect(first('session/prompt')).toBeDefined())
       expect(await runner.steer('more', null)).toBe(false)
       await runner.cancel()
       // 중지한 턴에는 끼워 넣지 않는다
@@ -440,7 +442,7 @@ describe('AcpRunner stop', () => {
     const { runner } = make({ scenario: 'wait-cancel', onStop })
     await runner.start()
     const turn = runner.send('long job')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toEqual({ ok: true, stopReason: 'cancelled' })
     expect(first('session/cancel')?.params).toEqual({ sessionId: 's1' })
@@ -454,7 +456,7 @@ describe('AcpRunner stop', () => {
     const { runner, procs } = make({ scenario: 'wait-cancel', onStop, onDead })
     await runner.start()
     const turn = runner.send('long job')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     procs[0].kill()
     expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
     expect(onDead).toHaveBeenCalledTimes(1)
@@ -471,7 +473,7 @@ describe('AcpRunner stop', () => {
     const { runner, events } = make()
     await runner.start()
     runner.dispose()
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
+    await waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
 })
@@ -596,7 +598,7 @@ describe('AcpRunner late and foreign permission requests', () => {
     const { runner } = make({ scenario: 'late-perm' })
     await runner.start()
     const turn = runner.send('go')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     await turn
     expect(first('permission-outcome')?.outcome).toEqual({ outcome: 'cancelled' })
@@ -616,7 +618,7 @@ describe('AcpRunner lifecycle limits', () => {
   it('gives up on an adapter that never answers initialize', async () => {
     const { runner, events } = make({ scenario: 'hang-init', startTimeoutMs: 300 })
     expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
+    await waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
 
@@ -625,7 +627,7 @@ describe('AcpRunner lifecycle limits', () => {
     const { runner } = make({ scenario: 'ignore-cancel', cancelGraceMs: 300 })
     await runner.start()
     const turn = runner.send('long')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
     expect(await runner.send('again')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
@@ -659,7 +661,7 @@ describe('AcpRunner lifecycle limits', () => {
     })
     await runner.start()
     const turn = runner.send('long')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     await turn
     expect(seen).toEqual([false])
@@ -686,7 +688,7 @@ describe('AcpRunner stale events and races', () => {
     const { runner, events, procs } = make()
     await runner.start()
     procs[0].kill()
-    await vi.waitFor(() => expect(stopped(events)).toBe(1))
+    await waitFor(() => expect(stopped(events)).toBe(1))
     expect(await runner.start()).toEqual({ ok: true })
     procs[0].emit('exit', 0, null)
     expect(await runner.send('hi')).toEqual({ ok: true, stopReason: 'end_turn' })
@@ -709,10 +711,10 @@ describe('AcpRunner stale events and races', () => {
   it('closes the adapter when dispose() comes while session/new is pending', async () => {
     const { runner, events, procs } = make({ scenario: 'slow-new' })
     const started = runner.start()
-    await vi.waitFor(() => expect(first('session/new')).toBeDefined())
+    await waitFor(() => expect(first('session/new')).toBeDefined())
     runner.dispose()
     expect(await started).toMatchObject({ ok: false, code: 'START_FAILED' })
-    await vi.waitFor(() => expect(procs[0].exitCode ?? procs[0].signalCode).not.toBeNull())
+    await waitFor(() => expect(procs[0].exitCode ?? procs[0].signalCode).not.toBeNull())
     expect(stopped(events)).toBe(1)
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
@@ -875,7 +877,7 @@ describe('AcpRunner stale events and races', () => {
     const { runner } = make({ scenario: 'cancel-then-slow', cancelGraceMs: 250 })
     await runner.start()
     const turn = runner.send('one')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toEqual({ ok: true, stopReason: 'cancelled' })
     // 새 턴이 유예 시간보다 오래 걸려도 이전 중지의 타이머가 세션을 끊지 않는다
