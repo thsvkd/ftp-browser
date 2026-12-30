@@ -33,6 +33,7 @@ import {
 import { LABEL_H, PAD, ROW, optId } from '@renderer/lib/explorerLayout'
 import { EMPTY_FILTER, filterLabel } from '@renderer/lib/fileCategories'
 import { flyTo, sourcesFor } from '@renderer/lib/flyTo'
+import { focusListAfterClick } from '@renderer/lib/focusList'
 import { gridLayout } from '@renderer/lib/gridGeometry'
 import { currentPlatform } from '@renderer/lib/platform'
 import { clampRatio } from '@renderer/lib/splitLayout'
@@ -988,6 +989,7 @@ function TabExplorer({
       data-entering={entering}
       onPointerDownCapture={activateHere}
       onFocusCapture={activateHere}
+      onClick={focusListAfterClick}
       onAnimationEnd={(e) => e.target === e.currentTarget && onSettled()}
       style={
         basis === null
