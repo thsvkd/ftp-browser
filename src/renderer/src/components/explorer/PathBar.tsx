@@ -54,9 +54,12 @@ const iconBtn =
 function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX.Element {
   const t = useT()
   const ref = useRef<HTMLInputElement>(null)
+  const open = useRef(true)
   useEffect(() => {
+    open.current = true
     ref.current?.focus()
     ref.current?.select()
+    return () => void (open.current = false)
   }, [])
   const go = async (raw: string): Promise<void> => {
     const typed = raw.trim()
@@ -68,6 +71,8 @@ function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX
     else if (path.length > 1) path = path.replace(/[\\/]+$/, '')
     const loc: Loc = { side, path, ...(side === 'remote' ? { server: tab.loc.server } : {}) }
     await useListingStore.getState().load(loc)
+    // 기다리는 동안 Esc를 누르거나 다른 곳으로 갔으면 옮기지 않는다
+    if (!open.current) return
     const listing = useListingStore.getState().byKey[locKey(loc)]
     if (listing?.status !== 'ready') {
       toast.error(t('toast.navigateFailed', { path: typed }), { description: listing?.error })
@@ -84,10 +89,14 @@ function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX
       spellCheck={false}
       onKeyDown={(e) => {
         e.stopPropagation()
+        if (e.nativeEvent.isComposing) return
         if (e.key === 'Enter') void go(e.currentTarget.value)
         if (e.key === 'Escape') onDone()
       }}
-      onBlur={onDone}
+      // 다른 앱으로 옮기면 포커스가 이 칸에 남은 채 blur만 온다: 닫지 않아야 느린 폴더도 열린다
+      onBlur={(e) => {
+        if (document.activeElement !== e.currentTarget) onDone()
+      }}
       className="mono h-7 min-w-0 flex-1 rounded-md bg-[var(--sf)] px-2 text-[12.5px] text-[var(--tx)] outline outline-2 outline-[var(--ac)]"
     />
   )
@@ -519,6 +528,7 @@ export function PathBar({
         value={tab.query}
         onChange={(e) => patch({ query: e.target.value })}
         onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Escape') {
             e.stopPropagation()
             patch({ query: '' })

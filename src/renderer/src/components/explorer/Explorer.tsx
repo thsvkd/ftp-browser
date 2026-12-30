@@ -489,13 +489,23 @@ function TabExplorer({
     keyboard?: boolean
   } | null>(null)
   const [props, setProps] = useState<ExplorerEntry | null>(null)
-  const [lightbox, setLightbox] = useState<number | null>(null)
+  /** 미리 보는 파일의 경로. 순번으로 두면 목록이 바뀔 때 다른 파일을 보인다. */
+  const [lightbox, setLightbox] = useState<string | null>(null)
+  const previewAt = lightbox === null ? -1 : files.findIndex((f) => f.path === lightbox)
   /** 이름 입력 중인 항목. 그 항목을 고른 위치(`key`)와 함께 둔다: 다른 위치의 같은 경로에서 열리지 않는다. */
   const [renaming, setRenaming] = useState<{ key: string; path: string } | null>(null)
   const [editingPath, setEditingPath] = useState(false)
   // 찾기 칸의 열림. Ctrl+F가 연다. 찾기가 ⋯에 접혀도 막대가 칸을 그린다(explorer-ux-polish X7).
   const [searchOpen, setSearchOpen] = useState(false)
   const refocus = (): void => scrollRef.current?.focus({ preventScroll: true })
+  /**
+   * 입력이 닫혀 포커스가 갈 곳을 잃었을 때만 목록이 받는다. blur 처리 중에 바로 옮기면 Chromium이 클릭한 곳(다른
+   * 패널, 입력 칸)으로 가던 포커스를 버려, 클릭한 파일이 아니라 이 패널의 파일이 지워진다. 그래서 이벤트가 끝난 뒤에 본다.
+   */
+  const refocusIfLost = (): void =>
+    void setTimeout(() => {
+      if (document.activeElement === document.body) refocus()
+    }, 0)
   // 보이는 목록이 바뀌면(다른 위치, 옛 목록에서 새 목록으로) 옛 항목에 연 메뉴를 닫는다. 메뉴 안의 포커스는 목록으로
   // 돌린다(N12).
   useLayoutEffect(() => {
@@ -510,6 +520,12 @@ function TabExplorer({
   // 가려짐) 편집을 닫는다. 창이 비활성이라 편집이 열린 채 남아 있던 사이에도 생긴다. 같은 위치의 목록을 다시 읽는
   // 중에는 기다린다: 새 폴더를 만든 뒤 자기 목록 읽기가 다른 읽기에 밀리면 옛 목록이 잠시 남는다(rename-name-taken N10).
   const settling = mode === 'live' && !!listing?.refreshing
+  // 미리 보던 파일이 목록에서 사라지면 닫는다. 남겨 두면 같은 이름이 다시 생길 때 저절로 열린다.
+  useEffect(() => {
+    if (lightbox === null || previewAt >= 0 || settling) return
+    setLightbox(null)
+    if (document.activeElement === document.body) refocus()
+  }, [lightbox, previewAt, settling])
   // pending은 새 위치로 가는 중에 옛 목록을 보이는 것이라 그 항목은 이 위치의 것이 아니다(N11)
   const renameHere = renaming?.key === key && interactive
   const waitingRow = !!renaming && renameHere && settling && !indexOf.has(renaming.path)
@@ -572,7 +588,7 @@ function TabExplorer({
     if (e.type === 'directory') useTabsStore.getState().navigate(locOf(e), { tabId: tab.id })
     else {
       const i = files.indexOf(e)
-      if (i >= 0) setLightbox(i)
+      if (i >= 0) setLightbox(files[i].path)
     }
   }
   const shelve = (entries: ExplorerEntry[]): void => {
@@ -602,14 +618,16 @@ function TabExplorer({
         from.side === 'remote'
           ? await window.api.invoke<IpcResult<void>>('ftp:deleteBatch', from.server, targets)
           : await window.api.invoke<IpcResult<void>>('local:deleteBatch', targets)
-      if (!r.success) toast.error(t('toast.deleteFailed'), { description: r.error })
+      if (r.success) unshelve(entries)
+      else toast.error(t('toast.deleteFailed'), { description: r.error })
     } catch (err) {
       toast.error(t('toast.deleteFailed'), { description: errorText(err) })
     } finally {
-      unshelve(entries)
-      patch(clearSelection())
+      // 지우는 동안 사용자가 새로 고른 것은 그대로 둔다
+      const now = useTabsStore.getState().tabs.find((x) => x.id === tab.id)?.sel ?? []
+      if (targets.some((x) => now.includes(x.path))) patch(clearSelection())
       reload()
-      refocus()
+      refocusIfLost()
     }
   }
 
@@ -623,12 +641,15 @@ function TabExplorer({
 
   const commitRename = async (entry: ExplorerEntry, name: string | null): Promise<void> => {
     setRenaming(null)
-    refocus()
+    refocusIfLost()
     // 손대지 않은 원래 이름은 앞뒤 공백이 있어도 그대로 둔다
     if (name === entry.name) return
     const next = name?.trim()
     if (!next || next === entry.name || !validName(next)) return
     const target = joinPath(entry.side, parentPath(entry.side, entry.path) ?? loc.path, next)
+    const selectionNow = (): string[] | undefined =>
+      useTabsStore.getState().tabs.find((x) => x.id === tab.id)?.sel
+    const before = selectionNow()
     try {
       // 지금 탭의 위치가 아니라 그 항목이 나온 곳으로 보낸다(N11)
       const r =
@@ -637,7 +658,8 @@ function TabExplorer({
           : await window.api.invoke<IpcResult<void>>('local:rename', entry.path, target)
       if (r.success) {
         unshelve([entry])
-        selectOnly(target)
+        // 답을 기다리는 사이 다른 것을 골랐으면 그대로 둔다: 이어서 누른 Delete는 그것을 지워야 한다
+        if (before?.includes(entry.path) && selectionNow() === before) selectOnly(target)
       } else toast.error(t('toast.renameFailed'), { description: r.error })
     } catch (err) {
       toast.error(t('toast.renameFailed'), { description: errorText(err) })
@@ -966,7 +988,7 @@ function TabExplorer({
 
   const showList = (mode === 'live' || mode === 'pending' || mode === 'stale') && items.length > 0
   const reconnect = (): void => {
-    if (loc.server) connectToServer(loc.server)
+    if (loc.server) connectToServer(loc.server, loc.path)
   }
 
   // 패널 안 pointerdown·포커스 → 그 패널이 활성(P7). capture라 같은 이벤트의 목록 처리보다 먼저다(함정 3).
@@ -1011,7 +1033,7 @@ function TabExplorer({
         editing={editingPath}
         onEditingChange={(v) => {
           setEditingPath(v)
-          if (!v) refocus()
+          if (!v) refocusIfLost()
         }}
         searchOpen={searchOpen}
         onSearchOpenChange={setSearchOpen}
@@ -1211,12 +1233,12 @@ function TabExplorer({
           }}
         />
       )}
-      {lightbox !== null && files[lightbox] && (
+      {previewAt >= 0 && (
         <Lightbox
           items={files}
-          index={lightbox}
+          index={previewAt}
           onIndex={(i) => {
-            setLightbox(i)
+            setLightbox(files[i].path)
             selectOnly(files[i].path)
             ensureVisible(indexOf.get(files[i].path) ?? -1)
           }}

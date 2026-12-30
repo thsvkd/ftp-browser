@@ -54,6 +54,8 @@ export function InlineRename({
         onChange={(e) => setValue(e.currentTarget.value)}
         onKeyDown={(e) => {
           e.stopPropagation()
+          // 한글 조합을 끝내는 Enter는 제출이 아니다
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter' && !dup) finish(e.currentTarget.value)
           if (e.key === 'Escape') finish(null)
         }}

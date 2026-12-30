@@ -56,13 +56,17 @@ export function filterEntries(
   entries: readonly ExplorerEntry[],
   { query, matcher, showHidden }: FilterOptions
 ): FilterResult {
-  const q = query.trim().toLowerCase()
+  const q = query.trim().normalize('NFC').toLowerCase()
   // 한글 초성: 입력해서 고르기와 같은 규칙(ㄴ = s)으로 맞춘다.
   const initials = [...q].map(normalizeTypedChar).join('')
   const result: FilterResult = { visible: [], hiddenCount: 0, queryCount: 0, filterCount: 0 }
   for (const e of entries) {
     if (!showHidden && e.hidden) result.hiddenCount++
-    else if (q && !e.name.toLowerCase().includes(q) && !matchesTypeAhead(e.name, initials))
+    else if (
+      q &&
+      !e.name.normalize('NFC').toLowerCase().includes(q) &&
+      !matchesTypeAhead(e.name, initials)
+    )
       result.queryCount++
     else if (matcher && !matcher(e)) result.filterCount++
     else result.visible.push(e)
