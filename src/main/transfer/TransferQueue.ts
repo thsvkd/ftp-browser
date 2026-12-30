@@ -23,6 +23,7 @@ import {
   socketErrorDetail
 } from '../utils/errorClassifier'
 import { markSparse } from '../utils/sparseFile'
+import { localNameKey } from '@shared/entryName'
 import type { ConnKey } from '@shared/connKey'
 import type {
   TransferJob,
@@ -42,6 +43,13 @@ export const LOGIN_HOLD_MS = 500
 export const MAX_LOGIN_FAILURES = 4
 /** 변경분을 렌더러로 내보내는 최소 간격(초당 10회). 파일 수천 개여도 IPC 부하가 O(변경된 작업)으로 묶인다. */
 export const FLUSH_MS = 100
+/** 로컬 경로 → 그 파일을 마지막으로 연 다운로드. 큐는 연결마다 있지만 로컬 폴더는 하나라 모든 큐가 함께 쓴다. */
+const fileOwners = new Map<string, TransferJob>()
+/**
+ * 자기가 연 파일을 그 뒤에 다른 다운로드가 다시 연 작업(같은 자리에 다시 보내고 덮어쓰기를 골랐다). 그 파일은 이제
+ * 남의 것이므로 지우지도, 재시도로 다시 열지도 않는다. 사용자가 직접 재시도하면 뺀다.
+ */
+const overtaken = new WeakSet<TransferJob>()
 /**
  * REST 명령 자체에 대한 거부 응답(RFC 959: 500/501/502, 504는 해당 인자 미구현).
  * 데이터 전에 오는 다른 응답(425, 450, 550 등)은 RETR·PASV의 것이라 REST 문제로 보지 않는다.
@@ -297,6 +305,9 @@ export class TransferQueue extends EventEmitter {
         this.retryAfterClose.add(id)
         continue
       }
+      const claim = this.claims.get(job)
+      // 그 자리의 파일은 남의 것이다: 배타적 다운로드는 'wx'로 열어 덮지 않는다
+      if (overtaken.delete(job) && claim) claim.created = false
       job.status = 'pending'
       job.transferredBytes = 0
       job.error = undefined
@@ -553,6 +564,13 @@ export class TransferQueue extends EventEmitter {
       return
     }
 
+    if (overtaken.has(job)) {
+      if (client) this.pool.release(client)
+      this.fail(item, new Error('Another download replaced this file.'))
+      this.finishRun()
+      return
+    }
+
     // null이면 메인 클라이언트 fallback이라 lease가 없고, 실행 중 취소도 하지 않는다
     if (client) this.leases.set(job.id, new Set([client]))
     job.status = 'active'
@@ -576,6 +594,7 @@ export class TransferQueue extends EventEmitter {
         job.transferredBytes = job.totalBytes
         job.status = 'completed'
         job.completedAt = new Date().toISOString()
+        this.forgetFile(job)
         this.markDirty(job)
         if (client) this.pool.release(client)
       }
@@ -631,8 +650,8 @@ export class TransferQueue extends EventEmitter {
         onProgress,
         client ?? undefined,
         this.claims.get(job),
-        () => this.opened.add(job),
-        () => this.opened.delete(job)
+        () => this.ownFile(job),
+        () => this.forgetFile(job)
       )
     } else {
       if (item.dirs) {
@@ -692,7 +711,7 @@ export class TransferQueue extends EventEmitter {
     const claim = this.claims.get(job)
     const file = await open(job.localPath, claim && !claim.created ? 'wx' : 'w')
     if (claim) claim.created = true
-    this.opened.add(job)
+    this.ownFile(job)
     try {
       // NTFS는 늘리기만 한 파일의 끝쪽에 처음 쓸 때 그 앞을 0으로 채우며 다른 구간의 쓰기도 막는다(512 MiB에
       // 수 초). 희소 파일은 채우지 않으므로 늘리기 전에 표시한다. 최적화일 뿐이라 실패해도 그대로 받는다.
@@ -881,6 +900,7 @@ export class TransferQueue extends EventEmitter {
         job.transferredBytes = job.totalBytes
         job.status = 'completed'
         job.completedAt = new Date().toISOString()
+        this.forgetFile(job)
       } else {
         job.status = 'failed'
         job.error = 'Downloaded file size does not match the server'
@@ -905,23 +925,39 @@ export class TransferQueue extends EventEmitter {
     }
   }
 
+  /** 다운로드가 로컬 파일을 열었다: 같은 파일을 먼저 연 작업이 있으면 그 작업의 것이 아니게 된다. */
+  private ownFile(job: TransferJob): void {
+    const key = localNameKey(job.localPath, process.platform)
+    const before = fileOwners.get(key)
+    if (before && before !== job) overtaken.add(before)
+    fileOwners.set(key, job)
+    this.opened.add(job)
+  }
+
+  private forgetFile(job: TransferJob): void {
+    this.opened.delete(job)
+    const key = localNameKey(job.localPath, process.platform)
+    if (fileOwners.get(key) === job) fileOwners.delete(key)
+  }
+
   /**
    * 받다 만 로컬 파일을 지운다. 배타적 다운로드는 자기가 만든 파일만 지운다(그 경로에 생긴 남의 파일은 둔다).
+   * 그 뒤에 다른 다운로드가 다시 연 파일도 둔다.
    * 못 지워 파일이 남았으면 true다. 이미 없던 파일(ENOENT)은 지운 것으로 친다.
    */
   private removePartial(job: TransferJob): Promise<boolean> {
     const claim = this.claims.get(job)
-    if (claim?.created === false) return Promise.resolve(false)
+    if (claim?.created === false || overtaken.has(job)) return Promise.resolve(false)
     return unlink(job.localPath).then(
       () => {
-        this.opened.delete(job)
+        this.forgetFile(job)
         // 자기 파일을 지웠으니 재시도는 'wx'로 새로 만든다
         if (claim) claim.created = false
         return false
       },
       (err: NodeJS.ErrnoException) => {
         if (err.code !== 'ENOENT') return true
-        this.opened.delete(job)
+        this.forgetFile(job)
         return false
       }
     )
