@@ -518,12 +518,38 @@ describe('remote channels with two connections', () => {
 
     expect(b.list).toHaveBeenCalledWith('/x')
     expect(b.rename).toHaveBeenCalledWith('/x/a.txt', '/x/c.txt')
-    expect(b.mkdir).toHaveBeenCalledWith('/x/new')
+    expect(b.createFolder).toHaveBeenCalledWith('/x/new')
     expect(b.deleteFile).toHaveBeenCalledWith('/x/b.txt')
-    for (const fn of [a.list, a.rename, a.mkdir, a.deleteFile, a.deleteDirectory]) {
+    for (const fn of [a.list, a.rename, a.createFolder, a.deleteFile, a.deleteDirectory]) {
       expect(fn).not.toHaveBeenCalled()
     }
     expect(a.nodes.has('/x/a.txt')).toBe(true)
+  })
+
+  it('stops deleting inside a folder as soon as the user cancels, and ends the job as cancelled', async () => {
+    // covers: Test-1656
+    const b = remoteOf(registry.get(B)).addDir('/big')
+    for (let i = 0; i < 20; i++) b.addFile(`/big/${i}.txt`)
+    operations.on('operation:progress', ({ id, completed }) => {
+      if (completed === 5) operations.requestCancel(id)
+    })
+
+    const result = await invoke('ftp:deleteBatch', B, [
+      { path: '/big', isDirectory: true },
+      { path: '/x', isDirectory: true }
+    ])
+
+    expect(result).toEqual({ success: true, data: undefined })
+    expect([...b.nodes.keys()].filter((p) => p.startsWith('/big/'))).toHaveLength(15)
+    expect(b.nodes.has('/x/a.txt')).toBe(true)
+    expect(operations.getAll().map((j) => j.status)).toEqual(['cancelled'])
+  })
+
+  it('reports a new folder the server refused instead of answering success', async () => {
+    // covers: Test-1657
+    const b = remoteOf(registry.get(B))
+    b.ignoreMkd = true
+    expect(await invoke('ftp:mkdir', B, '/x/new')).toMatchObject({ success: false })
   })
 
   it('leaves a folder marked only-if-empty that is not empty, without reporting a failure', async () => {
@@ -582,7 +608,8 @@ describe('remote channels with two connections', () => {
       })
     }
     for (const m of managers) {
-      for (const fn of [m.list, m.rename, m.mkdir, m.deleteFile]) expect(fn).not.toHaveBeenCalled()
+      for (const fn of [m.list, m.rename, m.createFolder, m.deleteFile])
+        expect(fn).not.toHaveBeenCalled()
     }
     expect(operations.getAll()).toEqual([])
   })

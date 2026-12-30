@@ -67,6 +67,20 @@ describe('planSameSide — conflicts', () => {
     expect(planSameSide(sent, there, LOCAL, 'linux').conflicts).toEqual([])
   })
 
+  it('sees the two Unicode spellings of a name as one file on a Mac only', () => {
+    // covers: Test-1659
+    const nfc = '사진.jpg'.normalize('NFC')
+    const send = (platform: string): number =>
+      planSameSide(
+        [item(`/a/${nfc}`)],
+        [item(`/dst/${nfc.normalize('NFD')}`)],
+        { side: 'local', path: '/dst' },
+        platform
+      ).conflicts.length
+    expect(send('darwin')).toBe(1)
+    expect(send('linux')).toBe(0)
+  })
+
   it('numbers repeated names within one send instead of letting them replace each other, and drops an item already there by the case rule', () => {
     // covers: Test-836
     const remote = planSameSide(

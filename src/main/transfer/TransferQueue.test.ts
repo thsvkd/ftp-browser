@@ -1312,6 +1312,111 @@ describe('TransferQueue', () => {
       vi.mocked(console.warn).mockRestore()
     })
 
+    it('should remove the file an earlier attempt opened when the user cancels during the retry wait', async () => {
+      // covers: Test-1658
+      const open: boolean[] = [true, false]
+      mockDownload(async (_r, _l, _p, _c, _claim, onOpen) => {
+        if (open.shift()) onOpen!()
+        throw reset()
+      })
+      const cut = queue.enqueue('download', '/local/a.jpg', '/remote/a.jpg', 'a.jpg', 10)
+      await settle()
+      expect(queue.getAll()[0]).toMatchObject({ status: 'pending', retryCount: 1 })
+      queue.cancel(cut)
+      expect(queue.getAll()[0].status).toBe('cancelled')
+      expect(unlink).toHaveBeenCalledExactlyOnceWith('/local/a.jpg')
+
+      // 파일을 연 적이 없으면 그 자리에 있던 사용자 파일이므로 두어야 한다
+      const untouched = queue.enqueue('download', '/local/b.jpg', '/remote/b.jpg', 'b.jpg', 10)
+      await settle()
+      expect(queue.getAll()[1].status).toBe('pending')
+      queue.cancel(untouched)
+      expect(unlink).toHaveBeenCalledTimes(1)
+    })
+
+    it('should never delete or reopen a file that a later download has written in the same place', async () => {
+      // covers: Test-1692
+      const remote = '/remote/a.jpg'
+      const again = (): string => queue.enqueue('download', '/local/a.jpg', remote, 'a.jpg', 10)
+      const byId = (id: string): TransferJob => queue.getAll().find((job) => job.id === id)!
+      const results: Array<Promise<void> | Error> = []
+      const download = mockDownload(async (_r, _l, _p, _c, _claim, onOpen) => {
+        onOpen!()
+        const result = results.shift()
+        if (result instanceof Error) throw result
+        await result
+      })
+      const done = Promise.resolve()
+
+      // ① 재시도를 기다리는 사이 다시 받은 파일은 앞 작업을 취소해도 남는다
+      results.push(reset(), done)
+      const cancelled = again()
+      await settle()
+      const second = again()
+      await settle()
+      expect(byId(second).status).toBe('completed')
+      queue.cancel(cancelled)
+      expect(unlink).not.toHaveBeenCalled()
+
+      // ② 취소하지 않아도 자동 재시도가 다시 열어 비우지 않는다. 사용자가 직접 재시도하면 받는다
+      results.push(reset(), done)
+      const retried = again()
+      await settle()
+      again()
+      await settle()
+      download.mockClear()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(byId(retried)).toMatchObject({
+        status: 'failed',
+        error: expect.stringMatching(/replaced/)
+      })
+      expect(download).not.toHaveBeenCalled()
+      queue.retry([retried])
+      await settle()
+      expect(byId(retried).status).toBe('completed')
+
+      // ③ 둘이 함께 도는 동안 뒤의 것이 끝난 뒤 앞의 것이 실패해도 남는다
+      let fail!: (err: Error) => void
+      results.push(new Promise<void>((_, reject) => (fail = reject)), done)
+      const slow = again()
+      await settle()
+      again()
+      await settle()
+      fail(denied())
+      await settle()
+      expect(byId(slow).status).toBe('failed')
+      expect(unlink).not.toHaveBeenCalled()
+
+      // ④ 다른 연결의 큐가 같은 자리에 받은 파일도 남는다
+      const other = new TransferQueue(mockFileOps, asPool(createMockPool()))
+      results.push(reset(), done)
+      const mine = again()
+      await settle()
+      other.enqueue('download', '/local/a.jpg', remote, 'a.jpg', 10)
+      await settle()
+      expect(other.getAll()[0].status).toBe('completed')
+      queue.cancel(mine)
+      expect(unlink).not.toHaveBeenCalled()
+
+      // ⑤ 배타적 다운로드를 직접 재시도해도 남의 파일을 덮지 않는다
+      results.push(reset(), done)
+      const [exclusive] = queue.enqueueBatch(
+        'download',
+        [{ localPath: '/local/a.jpg', remotePath: remote, fileName: 'a.jpg', totalBytes: 10 }],
+        false,
+        undefined,
+        { exclusive: true }
+      )
+      await settle()
+      again()
+      await settle()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(byId(exclusive).status).toBe('failed')
+      queue.retry([exclusive])
+      await settle()
+      expect(download.mock.calls.at(-1)![4]).toEqual({ created: false })
+    })
+
     it('should remove the file an earlier attempt opened when the job fails through the login failure chain', async () => {
       // covers: Test-1183
       vi.spyOn(console, 'warn').mockImplementation(() => {})

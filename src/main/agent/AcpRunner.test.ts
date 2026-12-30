@@ -534,9 +534,11 @@ describe('Codex launch', () => {
     expect(readFileSync(target, 'utf-8')).toBe('keep = 1\n')
     expect(statSync(file).isFile()).toBe(true)
     expect(parseToml(readFileSync(file, 'utf-8')).web_search).toBe('disabled')
-    const before = statSync(file).ino
+    // Windows의 파일 번호는 2^53을 넘어, 수로 읽으면 다른 파일이 같은 번호로 보일 수 있다
+    const inode = (): bigint => statSync(file, { bigint: true }).ino
+    const before = inode()
     ensureCodexHome(dir)
-    expect(statSync(file).ino).not.toBe(before)
+    expect(inode()).not.toBe(before)
     expect(readdirSync(home)).toEqual(['config.toml'])
   })
 

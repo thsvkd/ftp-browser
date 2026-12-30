@@ -53,6 +53,8 @@ interface Harness {
   queue: ThumbnailQueue
   /** 다운로드가 시작된 원격 경로(시작 순서) */
   started: string[]
+  /** 원격 경로마다 다운로드가 쓰는 스트림 */
+  sinks: Map<string, Writable>
   counts: { created: number; closed: number }
   runOnMainClient: ReturnType<typeof vi.fn>
   onReady: ReturnType<typeof vi.fn>
@@ -68,6 +70,7 @@ function createHarness(
 ): Harness {
   const started: string[] = []
   const downloads = new Map<string, Download>()
+  const sinks = new Map<string, Writable>()
   const counts = { created: 0, closed: 0 }
   let releaseConnect: (() => void) | null = null
   /** 메인 클라이언트 작업은 실제처럼 하나씩 직렬로 돈다 */
@@ -79,6 +82,8 @@ function createHarness(
       downloadTo: (writable: Writable, path: string) =>
         new Promise<void>((resolve, reject) => {
           started.push(path)
+          writable.on('error', reject)
+          sinks.set(path, writable)
           const fail = (err: Error): void => {
             pending.delete(fail)
             downloads.delete(path)
@@ -168,6 +173,7 @@ function createHarness(
   return {
     queue,
     started,
+    sinks,
     counts,
     runOnMainClient: ftp.runOnMainClient,
     onReady,
@@ -482,4 +488,35 @@ describe('ThumbnailQueue — transient FTP errors are not retried automatically'
     expect(h.onReady).toHaveBeenCalledTimes(5)
     expect(h.onError).not.toHaveBeenCalled()
   })
+})
+
+describe('ThumbnailQueue — a server that sends more than it listed', () => {
+  it.each([
+    ['secondary', undefined],
+    ['main', { connectError: new Error('too many connections') }]
+  ] as const)(
+    'stops at the image size limit and closes the %s connection',
+    async (_name, options) => {
+      // covers: Test-1662
+      const h = harness(options)
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      h.queue.requestBatch(MAIN_VIEWER, [req(1)])
+      await flush()
+      const sink = h.sinks.get(remotePath(1))!
+      const chunk = Buffer.alloc(10 * 1024 * 1024)
+      for (let i = 0; i < 6 && !sink.destroyed; i++) {
+        sink.write(chunk)
+        await flush()
+      }
+
+      expect(sink.destroyed).toBe(true)
+      expect(h.onError).toHaveBeenCalledExactlyOnceWith(
+        keyOf(1),
+        expect.stringMatching(/too large/i)
+      )
+      expect(h.counts.closed).toBeGreaterThan(0)
+      vi.restoreAllMocks()
+    }
+  )
 })

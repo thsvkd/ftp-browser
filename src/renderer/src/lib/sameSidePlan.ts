@@ -2,7 +2,7 @@
  * 같은 쪽 보내기(원격 이동·로컬 복사)의 충돌 계획(순수, D32). 대상 폴더의 맨 위 이름만 견주고,
  * 결정이 없는 충돌은 `conflicts`로 돌려준다(`transfer:send`의 두 단계와 같은 모양).
  */
-import { uniqueLocalNames } from '@shared/entryName'
+import { freeNames, localNameKey } from '@shared/entryName'
 import { joinPath, type ExplorerEntry, type Side } from './explorerEntry'
 import type { ConflictDecision, TransferConflict } from '@shared/types/transfer'
 
@@ -24,16 +24,13 @@ export function planSameSide(
 ): { ops: SameSideOp[]; conflicts: TransferConflict[] } {
   // 원격은 대소문자를 구분한다(업로드와 같다, D10).
   const names = dest.side === 'local' ? platform : 'linux'
-  const ignoreCase = names === 'win32' || names === 'darwin'
-  const key = (n: string): string => (ignoreCase ? n.toLowerCase() : n)
+  const key = (n: string): string => localNameKey(n, names)
   const there = new Map(existing.map((e) => [key(e.name), e]))
   // 둘 다 두기의 새 이름은 대상 폴더와 함께 보내는 이름을 모두 피한다.
-  const taken = new Map([...existing, ...items].map((e) => [key(e.name), e.name]))
-  const freeName = (name: string): string => {
-    const free = uniqueLocalNames([...taken.values(), name], names).at(-1)!
-    taken.set(key(free), free)
-    return free
-  }
+  const freeName = freeNames(
+    [...existing, ...items].map((e) => e.name),
+    names
+  )
   const ops: SameSideOp[] = []
   const conflicts: TransferConflict[] = []
   const sent = new Set<string>()

@@ -1,6 +1,6 @@
 import { readdir, stat } from 'fs/promises'
 import path, { posix } from 'path'
-import { toLocalFileName, uniqueLocalNames } from '@shared/entryName'
+import { freeNames, localNameKey, toLocalFileName, uniqueLocalNames } from '@shared/entryName'
 import type { FtpFileEntry } from '@shared/types/ftp'
 import type {
   ConflictDecision,
@@ -96,11 +96,6 @@ export function outermost(paths: string[], sep = '/'): string[] {
   return unique.filter((p) => !unique.some((o) => o !== p && inside(p, o)))
 }
 
-/** `name`의 비어 있는 `이름 (n).확장자`. occupied의 이름을 모두 피한다(uniqueLocalNames와 같은 번호 규칙). */
-function freeName(name: string, occupied: string[], platform: string): string {
-  return uniqueLocalNames([...new Set(occupied), name], platform).at(-1)!
-}
-
 /**
  * 원격 파일·폴더(재귀)를 로컬 폴더에 놓을 계획. 이름은 toLocalFileName으로 고치고, 같은 이름의 로컬 폴더에는
  * 합쳐 받는다. 로컬에 있는 파일은 충돌이다. 디스크는 읽기만 한다: 새 폴더(dirs)는 호출자가 큐에 넣기 직전에 만든다.
@@ -111,9 +106,7 @@ export async function planDownload(
   localDir: string
 ): Promise<FolderPlan> {
   const { platform } = deps
-  // Windows·macOS 파일 시스템은 기본으로 대소문자를 가리지 않는다(uniqueLocalNames와 같다)
-  const key = (p: string): string =>
-    platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p
+  const key = (name: string): string => localNameKey(name, platform)
   const plan = newPlan('download')
 
   /** 원격 항목들을 로컬 폴더 `dir`에 놓는다. `isNew`면 아직 없는(이 계획이 만들) 폴더다. */
@@ -171,10 +164,8 @@ export async function planDownload(
         plan.totalBytes += item.totalBytes
       }
     }
-    for (const conflict of conflicts) {
-      conflict.renameTo = freeName(conflict.name, occupied, platform)
-      occupied.push(conflict.renameTo)
-    }
+    const free = freeNames(occupied, platform)
+    for (const conflict of conflicts) conflict.renameTo = free(conflict.name)
   }
 
   // 루트에는 이름이 없다: 그 내용을 localDir에 바로 받는다(outermost가 다른 경로를 뺀다)
@@ -242,7 +233,10 @@ export async function planRelay(
   const collect = async (items: RemoteItem[], prefix: string): Promise<void> => {
     for (const { remotePath, entry } of items) {
       const rel = prefix + entry.name
-      if (entry.type === 'symbolic-link') {
+      if (entry.name.includes('/')) {
+        // 보내는 서버가 정한 이름이다. `../x`는 받는 폴더를 벗어난다
+        plan.skipped.push({ path: remotePath, reason: 'the name cannot be used on the server' })
+      } else if (entry.type === 'symbolic-link') {
         plan.skipped.push({ path: remotePath, reason: 'symbolic link' })
       } else if (entry.type === 'directory') {
         await collect(await children(src, remotePath), `${rel}/`)
@@ -335,14 +329,20 @@ async function planIntoRemote(
 
   // 새 이름은 서버 폴더의 이름, 이 계획이 그 폴더에 넣는 파일·폴더, 앞서 정한 새 이름을 피한다.
   // 서버 이름은 대소문자를 구분한다(그래서 'linux' 규칙).
-  // ponytail: 충돌마다 계획 전체를 훑는 O(충돌×항목). 수만 개 충돌이 흔해지면 폴더별 이름 집합으로 바꾼다.
-  const entering = [...plan.items.map((i) => i.remotePath), ...plan.dirs]
+  const entering = new Map<string, string[]>()
+  for (const p of [...plan.items.map((i) => i.remotePath), ...plan.dirs]) {
+    const dir = posix.dirname(p)
+    if (!entering.has(dir)) entering.set(dir, [])
+    entering.get(dir)!.push(posix.basename(p))
+  }
+  const free = new Map<string, (name: string) => string>()
   for (const conflict of plan.conflicts) {
     const dir = posix.dirname(conflict.target)
-    const here = entering.filter((p) => posix.dirname(p) === dir).map((p) => posix.basename(p))
-    const names = [...(await folder(dir))!.keys(), ...here]
-    conflict.renameTo = freeName(conflict.name, names, 'linux')
-    entering.push(posix.join(dir, conflict.renameTo))
+    if (!free.has(dir)) {
+      const names = [...(await folder(dir))!.keys(), ...(entering.get(dir) ?? [])]
+      free.set(dir, freeNames(names, 'linux'))
+    }
+    conflict.renameTo = free.get(dir)!(conflict.name)
   }
   return plan
 }

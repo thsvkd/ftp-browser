@@ -484,6 +484,22 @@ describe('FtpFileOperations', () => {
     })
   })
 
+  describe('createFolder', () => {
+    it('sends one MKD, fails with the server reply and refuses a line break', async () => {
+      // covers: Test-1657
+      await ops.createFolder('/a/new')
+      expect(mockClient.send).toHaveBeenCalledExactlyOnceWith('MKD /a/new')
+      expect(emit).toHaveBeenCalledWith('mutation', { kind: 'mkdir', remotePath: '/a/new' })
+
+      emit.mockClear()
+      mockClient.send.mockRejectedValueOnce(new Error('550 Permission denied'))
+      await expect(ops.createFolder('/a/no')).rejects.toThrow('550')
+      await expect(ops.createFolder('/a/b\r\nDELE /x')).rejects.toThrow('line break')
+      expect(mockClient.send).toHaveBeenCalledTimes(2)
+      expect(emit).not.toHaveBeenCalled()
+    })
+  })
+
   describe('explicit client parameter', () => {
     function createOwnClient(): MockClient {
       return {

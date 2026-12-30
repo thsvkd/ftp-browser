@@ -117,6 +117,50 @@ describe('planDownload', () => {
   })
 })
 
+describe('name comparison and many conflicts', () => {
+  const nfc = '여행 café.jpg'.normalize('NFC')
+  const nfd = nfc.normalize('NFD')
+
+  // 두 철자로 같은 파일이 열리는 것은 macOS의 디스크뿐이다
+  it.runIf(process.platform === 'darwin')('finds a file saved in the other spelling', async () => {
+    // covers: Test-1659
+    await fs.mkdir(at('dl'))
+    await localFile(at('dl', nfd), 'mine')
+    remote.addDir('/p').addFile(`/p/${nfc}`, 10)
+
+    const mac = await planDownload(deps('darwin'), [`/p/${nfc}`], at('dl'))
+    expect(mac.items).toEqual([])
+    expect(mac.conflicts.map((c) => c.renameTo)).toEqual(['여행 café (1).jpg'])
+  })
+
+  it('treats the two Unicode spellings of a name as one file on macOS only', async () => {
+    // covers: Test-1659
+    // 서버에 두 철자가 함께 있으면 서로 덮어쓰지 않게 번호를 붙인다
+    remote.addDir('/p').addFile(`/p/${nfc}`, 10).addFile(`/p/${nfd}`, 11)
+    const both = await planDownload(deps('darwin'), ['/p'], at('new'))
+    expect(new Set(both.items.map((i) => i.localPath.normalize('NFC'))).size).toBe(2)
+    const linux = await planDownload(deps('linux'), ['/p'], at('new'))
+    expect(linux.items.map((i) => path.basename(i.localPath)).sort()).toEqual([nfc, nfd].sort())
+  })
+
+  it('plans thousands of conflicts in one folder without freezing', async () => {
+    // covers: Test-1660
+    const count = 10_000
+    const src = new FakeRemote().addDir('/p')
+    const dst = new FakeRemote().addDir('/in').addDir('/in/p')
+    for (let i = 0; i < count; i++) {
+      src.addFile(`/p/${i}.jpg`, 1)
+      dst.addFile(`/in/p/${i}.jpg`, 1)
+    }
+    const started = performance.now()
+    const plan = await planRelay(src, dst, ['/p'], '/in')
+    // 충돌마다 폴더의 이름을 다시 모으면 30초쯤 걸린다
+    expect(performance.now() - started).toBeLessThan(5000)
+    expect(plan.conflicts).toHaveLength(count)
+    expect(plan.conflicts.every((c) => / \(1\)\.jpg$/.test(c.renameTo))).toBe(true)
+  })
+})
+
 describe('planUpload', () => {
   it('turns an existing remote file into a conflict and skips the other clashes as before', async () => {
     // covers: Test-755
@@ -370,6 +414,33 @@ describe('planRelay', () => {
       '/photos/empty'
     ])
     expect(dst.list.mock.calls.map(([dir]) => dir)).toEqual(['/in'])
+  })
+
+  it('skips a name with a slash, which could leave the receiving folder', async () => {
+    // covers: Test-1661
+    const entry = (
+      name: string
+    ): { name: string; type: 'file'; size: number; modifiedAt: string } => ({
+      name,
+      type: 'file',
+      size: 1,
+      modifiedAt: '2026-01-01T00:00:00.000Z'
+    })
+    const src = new FakeRemote().addDir('/p')
+    const list = src.list.getMockImplementation()!
+    src.list.mockImplementation(async (dir) =>
+      dir === '/p'
+        ? ({ path: dir, entries: [entry('../../home/x'), entry('ok.txt')] } as never)
+        : list(dir)
+    )
+    const dst = new FakeRemote().addDir('/in')
+
+    const plan = await planRelay(src, dst, ['/p'], '/in')
+
+    expect(plan.items.map((i) => i.remotePath)).toEqual(['/in/p/ok.txt'])
+    expect(plan.skipped).toEqual([
+      { path: '/home/x', reason: 'the name cannot be used on the server' }
+    ])
   })
 
   it('checks the receiving side like an upload and keeps planUpload as it was', async () => {

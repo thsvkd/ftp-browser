@@ -130,6 +130,11 @@ export class FakeRemote extends EventEmitter {
     }
     this.emit('mutation', { kind: 'mkdir', remotePath: dir })
   })
+  createFolder = vi.fn(async (dir: string) => {
+    if (this.ignoreMkd || this.nodes.has(dir)) throw ftpError(`550 ${dir}`)
+    this.nodes.set(dir, { type: 'directory', size: 0 })
+    this.emit('mutation', { kind: 'mkdir', remotePath: dir })
+  })
   rename = vi.fn(async (from: string, to: string) => {
     if (!this.nodes.has(from)) throw ftpError(`550 ${from}`)
     for (const [p, node] of [...this.nodes]) {
@@ -150,15 +155,18 @@ export class FakeRemote extends EventEmitter {
     if (!this.nodes.delete(dir)) throw ftpError(`550 ${dir}`)
     this.emit('mutation', { kind: 'delete', remotePath: dir })
   })
-  deleteDirectory = vi.fn(async (dir: string, onProgress?: DeleteProgressCallback) => {
-    const doomed = [...this.nodes.keys()].filter((p) => p === dir || p.startsWith(`${dir}/`))
-    doomed.sort((a, b) => b.length - a.length)
-    doomed.forEach((p, i) => {
-      this.nodes.delete(p)
-      onProgress?.(i + 1, doomed.length, p)
-    })
-    this.emit('mutation', { kind: 'delete', remotePath: dir })
-  })
+  deleteDirectory = vi.fn(
+    async (dir: string, onProgress?: DeleteProgressCallback, isCancelled?: () => boolean) => {
+      const doomed = [...this.nodes.keys()].filter((p) => p === dir || p.startsWith(`${dir}/`))
+      doomed.sort((a, b) => b.length - a.length)
+      for (const [i, p] of doomed.entries()) {
+        if (isCancelled?.()) break
+        this.nodes.delete(p)
+        onProgress?.(i + 1, doomed.length, p)
+      }
+      this.emit('mutation', { kind: 'delete', remotePath: dir })
+    }
+  )
 
   /** `readFile`이 돌려줄 내용. 없으면 `size`만큼 'a'를 채운다. */
   contents = new Map<string, Buffer>()

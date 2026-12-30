@@ -282,10 +282,15 @@ export function registerFtpHandlers(
             done += 1
           } else if (target.isDirectory) {
             let removed = 0
-            await fileOps.deleteDirectory(target.path, (n, total, path) => {
-              removed = n
-              operationManager.progress(job.id, done + n, remoteBasename(path), done + total + rest)
-            })
+            await fileOps.deleteDirectory(
+              target.path,
+              (n, total, path) => {
+                removed = n
+                const all = done + total + rest
+                operationManager.progress(job.id, done + n, remoteBasename(path), all)
+              },
+              () => operationManager.isCancelled(job.id)
+            )
             done += removed
           } else {
             await fileOps.deleteFile(target.path)
@@ -293,7 +298,8 @@ export function registerFtpHandlers(
           }
           operationManager.progress(job.id, done, remoteBasename(target.path), done + rest)
         }
-        operationManager.complete(job.id)
+        if (operationManager.isCancelled(job.id)) operationManager.markCancelled(job.id)
+        else operationManager.complete(job.id)
         return { success: true, data: undefined }
       } catch (err) {
         operationManager.fail(job.id, err instanceof Error ? err.message : String(err))
@@ -318,7 +324,7 @@ export function registerFtpHandlers(
     'ftp:mkdir',
     async (_event, conn: unknown, remotePath: string): Promise<IpcResult<void>> => {
       try {
-        await registry.require(conn).fileOps.mkdir(remotePath)
+        await registry.require(conn).fileOps.createFolder(remotePath)
         return { success: true, data: undefined }
       } catch (err) {
         return sessionIpcError(err)
