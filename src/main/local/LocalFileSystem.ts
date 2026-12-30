@@ -188,8 +188,8 @@ export class LocalFileSystem {
     const partPath = partialPathFor(finalPath)
     const readStream = createReadStream(src)
     const writeStream = createWriteStream(partPath, { flags: 'wx' })
-    // Wait for the write handle to fully close before renaming or removing the
-    // file — on Windows both fail while the descriptor is still open.
+    // Wait for the write handle to fully close before removing the file: on
+    // Windows that fails while the descriptor is still open.
     const writeClosed = async (): Promise<void> => {
       if (!writeStream.closed) {
         await new Promise<void>((resolve) => writeStream.once('close', () => resolve()))
@@ -212,11 +212,12 @@ export class LocalFileSystem {
         })
         readStream.on('error', fail)
         writeStream.on('error', fail)
-        writeStream.on('finish', () => resolve())
+        // Not on 'finish': a network volume may report a full disk only when the
+        // file closes, and the partial must not replace anything then.
+        writeStream.on('close', () => resolve())
 
         readStream.pipe(writeStream)
       })
-      await writeClosed()
       await movePartialIntoPlace(partPath, finalPath)
     } catch (err) {
       await writeClosed()

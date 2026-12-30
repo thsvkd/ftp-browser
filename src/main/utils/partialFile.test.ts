@@ -3,15 +3,18 @@ import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
 
-// rename 실패를 흉내 내기 위해 fs/promises의 rename만 바꿔 끼울 수 있게 둔다.
-const renameOverride = vi.hoisted(() => ({
-  fn: null as null | ((a: string, b: string) => Promise<void>)
+// rename과 chmod의 실패를 흉내 내기 위해 fs/promises의 그 둘만 바꿔 끼울 수 있게 둔다.
+const overrides = vi.hoisted(() => ({
+  rename: null as null | ((a: string, b: string) => Promise<void>),
+  chmod: null as null | (() => Promise<void>)
 }))
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>()
   const rename = (a: string, b: string): Promise<void> =>
-    renameOverride.fn ? renameOverride.fn(a, b) : actual.rename(a, b)
-  return { ...actual, default: { ...actual, rename }, rename }
+    overrides.rename ? overrides.rename(a, b) : actual.rename(a, b)
+  const chmod = (file: string, mode: number): Promise<void> =>
+    overrides.chmod ? overrides.chmod() : actual.chmod(file, mode)
+  return { ...actual, default: { ...actual, rename, chmod }, rename, chmod }
 })
 
 import { movePartialIntoPlace, partialPathFor } from './partialFile'
@@ -25,7 +28,8 @@ describe('partialFile', () => {
   })
 
   afterEach(async () => {
-    renameOverride.fn = null
+    overrides.rename = null
+    overrides.chmod = null
     Object.defineProperty(process, 'platform', { value: realPlatform })
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
@@ -55,6 +59,19 @@ describe('partialFile', () => {
     }
   )
 
+  it('still replaces the file on a volume that refuses to change permission bits', async () => {
+    // covers: Test-1694
+    const target = path.join(tmpDir, 'photo.jpg')
+    await fs.writeFile(target, 'old')
+    const partial = partialPathFor(target)
+    await fs.writeFile(partial, 'new')
+    overrides.chmod = async () => {
+      throw Object.assign(new Error('not permitted'), { code: 'EPERM' })
+    }
+    await movePartialIntoPlace(partial, target)
+    expect(await fs.readFile(target, 'utf8')).toBe('new')
+  })
+
   it('retries a rename that Windows reports as busy', async () => {
     // 백신·인덱서가 방금 닫힌 파일을 잠깐 잡고 있으면 rename이 EBUSY/EPERM으로 실패한다.
     Object.defineProperty(process, 'platform', { value: 'win32' })
@@ -63,7 +80,7 @@ describe('partialFile', () => {
     await fs.writeFile(partial, 'data')
     const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises')
     let calls = 0
-    renameOverride.fn = async (a, b) => {
+    overrides.rename = async (a, b) => {
       calls++
       if (calls < 3) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
       return actual.rename(a, b)
@@ -81,7 +98,7 @@ describe('partialFile', () => {
     const partial = partialPathFor(target)
     await fs.writeFile(partial, 'data')
     let calls = 0
-    renameOverride.fn = async () => {
+    overrides.rename = async () => {
       calls++
       throw Object.assign(new Error('busy'), { code: 'EBUSY' })
     }

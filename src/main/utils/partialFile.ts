@@ -24,13 +24,14 @@ export function partialPathFor(finalPath: string): string {
  * Move a finished partial file over `finalPath`.
  *
  * It keeps the permission bits of a file it replaces, as writing in place did
- * (a script stays executable). On Windows an antivirus scanner or indexer often
+ * (a script stays executable), where the volume allows it: a mounted FAT or SMB
+ * volume may refuse to change them, which is no reason to fail the copy. On Windows an antivirus scanner or indexer often
  * holds a just-closed file for a moment; retry briefly rather than fail — and
  * discard — a transfer that already completed.
  */
 export async function movePartialIntoPlace(partPath: string, finalPath: string): Promise<void> {
   const existing = await stat(finalPath).catch(() => null)
-  if (existing?.isFile()) await chmod(partPath, existing.mode)
+  if (existing?.isFile()) await chmod(partPath, existing.mode).catch(() => undefined)
 
   for (let attempt = 1; ; attempt++) {
     try {
