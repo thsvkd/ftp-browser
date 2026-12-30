@@ -68,7 +68,7 @@ export type OptionPrefs = Partial<Record<AgentOptionKind, string>>
  * 모델은 단순한 질문에도 첫 글자까지 두 배쯤 걸렸다.
  */
 const DEFAULT_OPTIONS: Record<AgentProvider, OptionPrefs> = {
-  claude: { model: 'sonnet', effort: 'low' },
+  claude: { model: 'sonnet', effort: 'medium' },
   codex: {}
 }
 /** 보이고 바꿀 수 있는 설정의 범주. 권한 방식(`mode`)은 여기에 없으므로 알리지도 바꾸지도 않는다. */

@@ -51,7 +51,7 @@ const OPTIONS = [
 ]
 
 // 실제 어댑터처럼 권한 방식(`mode`)도 함께 알린다: 앱은 이것을 보이지도 바꾸지도 않아야 한다
-const values = { mode: 'default', model: 'default', effort: 'medium' }
+const values = { mode: 'default', model: 'default', effort: 'low' }
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 const select = (id, category, options) => ({
   id,

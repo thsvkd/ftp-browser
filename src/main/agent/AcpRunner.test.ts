@@ -295,12 +295,12 @@ describe('AcpRunner options', () => {
       .map((m) => m.params)
 
   // covers: Test-1674
-  it('offers only the model and the effort, and starts Claude with Sonnet at low effort', async () => {
+  it('offers only the model and the effort, and starts Claude with Sonnet at medium effort', async () => {
     const { runner, events } = make({ scenario: 'options' })
     expect(await runner.start()).toEqual({ ok: true })
     expect(sets()).toEqual([
       { sessionId: 's1', configId: 'model', value: 'sonnet' },
-      { sessionId: 's1', configId: 'effort', value: 'low' }
+      { sessionId: 's1', configId: 'effort', value: 'medium' }
     ])
     const last = events.filter((e) => e.type === 'options').pop()
     expect(last).toMatchObject({
@@ -310,7 +310,7 @@ describe('AcpRunner options', () => {
           value: 'sonnet',
           choices: [{ value: 'default' }, { value: 'sonnet' }, {}]
         },
-        { kind: 'effort', value: 'low', choices: [{ value: 'low', name: 'LOW' }, {}] }
+        { kind: 'effort', value: 'medium', choices: [{ value: 'low', name: 'LOW' }, {}] }
       ]
     })
     expect(JSON.stringify(events)).not.toContain('bypassPermissions')
@@ -323,7 +323,7 @@ describe('AcpRunner options', () => {
     // haiku는 깊이 `low`를 알리지 않는다
     expect(sets()).toEqual([{ sessionId: 's1', configId: 'model', value: 'haiku' }])
     rmSync(log)
-    await make({ scenario: 'options' }).runner.start({ model: 'gone', effort: 'medium' })
+    await make({ scenario: 'options' }).runner.start({ model: 'gone', effort: 'low' })
     expect(sets()).toEqual([])
     rmSync(log)
     await make({ scenario: 'options', provider: 'codex' }).runner.start()
@@ -344,7 +344,7 @@ describe('AcpRunner options', () => {
     const changed = await runner.setOption('model', 'haiku')
     expect(changed.map((o) => [o.kind, o.value])).toEqual([
       ['model', 'haiku'],
-      ['effort', 'low']
+      ['effort', 'medium']
     ])
     await expect(runner.setOption('model', 'nope')).rejects.toThrow(/not offered/)
     await expect(runner.setOption('mode' as never, 'bypassPermissions')).rejects.toThrow(
