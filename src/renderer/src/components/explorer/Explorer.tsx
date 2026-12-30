@@ -647,6 +647,9 @@ function TabExplorer({
     const next = name?.trim()
     if (!next || next === entry.name || !validName(next)) return
     const target = joinPath(entry.side, parentPath(entry.side, entry.path) ?? loc.path, next)
+    const selectionNow = (): string[] | undefined =>
+      useTabsStore.getState().tabs.find((x) => x.id === tab.id)?.sel
+    const before = selectionNow()
     try {
       // 지금 탭의 위치가 아니라 그 항목이 나온 곳으로 보낸다(N11)
       const r =
@@ -655,7 +658,8 @@ function TabExplorer({
           : await window.api.invoke<IpcResult<void>>('local:rename', entry.path, target)
       if (r.success) {
         unshelve([entry])
-        selectOnly(target)
+        // 답을 기다리는 사이 다른 것을 골랐으면 그대로 둔다: 이어서 누른 Delete는 그것을 지워야 한다
+        if (before?.includes(entry.path) && selectionNow() === before) selectOnly(target)
       } else toast.error(t('toast.renameFailed'), { description: r.error })
     } catch (err) {
       toast.error(t('toast.renameFailed'), { description: errorText(err) })

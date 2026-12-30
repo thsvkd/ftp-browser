@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, screen } from '@testing-library/react'
 import { en } from '@renderer/i18n/locales/en'
 import { fromFtpEntry } from '@renderer/lib/explorerEntry'
 import { useListingStore } from '@renderer/stores/useListingStore'
+import { connectToServer } from '@renderer/lib/sendItems'
 import { useServerStore } from '@renderer/stores/useServerStore'
 import { useShelfStore } from '@renderer/stores/useShelfStore'
 import { useTabsStore } from '@renderer/stores/useTabsStore'
@@ -133,6 +134,46 @@ describe('a delete that finishes late', () => {
   })
 })
 
+describe('a rename the server answers late', () => {
+  async function renameLate(): Promise<() => Promise<void>> {
+    let answer!: (result: unknown) => void
+    h.handlers['ftp:rename'] = () => new Promise((resolve) => (answer = resolve))
+    const box = await rename('a.txt')
+    fireEvent.change(box, { target: { value: 'a2.txt' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await flush()
+    return async () => {
+      h.handlers['ftp:list'] = () => ({
+        success: true,
+        data: { path: '/p', entries: [ftp('a2.txt'), ftp('c.jpg')] }
+      })
+      await act(async () => answer(OK))
+      await flush()
+    }
+  }
+
+  it('selects the renamed item, but not when the user has picked another one meanwhile', async () => {
+    // covers: Test-1695
+    await (
+      await renameLate()
+    )()
+    expect(selectedNames()).toEqual(['a2.txt'])
+  })
+
+  it('leaves the later choice alone, so Delete acts on what the user sees selected', async () => {
+    // covers: Test-1695
+    const finish = await renameLate()
+    fireEvent.click(option('c.jpg'))
+    await finish()
+    expect(selectedNames()).toEqual(['c.jpg'])
+    key('Delete')
+    await flush()
+    expect(invokeCalls(h.invoke, 'ftp:deleteBatch').at(-1)?.[1]).toEqual([
+      { path: '/p/c.jpg', isDirectory: false }
+    ])
+  })
+})
+
 describe('Korean input', () => {
   it('does not submit a rename, a path or a find while a syllable is being composed', async () => {
     // covers: Test-1665
@@ -204,7 +245,45 @@ describe('a typed path', () => {
   })
 })
 
+describe('a path that is still loading', () => {
+  it('opens even when the user looks at another app meanwhile', async () => {
+    // covers: Test-1697
+    let answer!: (result: unknown) => void
+    key('l', { ctrlKey: true })
+    const box = pathBox()
+    fireEvent.change(box, { target: { value: '/q' } })
+    h.handlers['ftp:list'] = () => new Promise((resolve) => (answer = resolve))
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // 다른 앱으로 옮기면 activeElement는 그대로인 채 blur만 온다
+    fireEvent.blur(box)
+    await act(async () => answer({ success: true, data: { path: '/q', entries: [ftp('x.txt')] } }))
+    await flush()
+    expect(activeTab().loc.path).toBe('/q')
+  })
+})
+
 describe('Reconnect', () => {
+  it('does not put its folder into the server that is being connected', () => {
+    // covers: Test-1696
+    const saved = (id: number, host: string): FtpServer => ({
+      id,
+      name: host,
+      host,
+      port: 21,
+      username: 'carol',
+      secure: false,
+      hasPassword: true
+    })
+    const servers = [saved(7, 'a.lan'), saved(8, 'b.lan')]
+    useServerStore.setState({ servers, connecting: false })
+    useServerStore.getState().select(servers[0])
+    useServerStore.setState({ connecting: true })
+    const draft = useServerStore.getState().draft
+    connectToServer('carol@b.lan:21', '/b/folder')
+    expect(useServerStore.getState().draft).toEqual(draft)
+    useServerStore.setState({ connecting: false })
+  })
+
   it('reopens the folder of its own tab, not the last folder visited on that server', async () => {
     // covers: Test-1668
     const saved: FtpServer = {

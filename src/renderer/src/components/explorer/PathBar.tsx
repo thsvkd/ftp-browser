@@ -93,7 +93,10 @@ function PathInput({ tab, onDone }: { tab: Tab; onDone: () => void }): React.JSX
         if (e.key === 'Enter') void go(e.currentTarget.value)
         if (e.key === 'Escape') onDone()
       }}
-      onBlur={onDone}
+      // 다른 앱으로 옮기면 포커스가 이 칸에 남은 채 blur만 온다: 닫지 않아야 느린 폴더도 열린다
+      onBlur={(e) => {
+        if (document.activeElement !== e.currentTarget) onDone()
+      }}
       className="mono h-7 min-w-0 flex-1 rounded-md bg-[var(--sf)] px-2 text-[12.5px] text-[var(--tx)] outline outline-2 outline-[var(--ac)]"
     />
   )

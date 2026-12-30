@@ -456,7 +456,8 @@ export function connectSaved(
     focusPassword(scope)
     return Promise.resolve(false)
   }
-  if (path) store.patch({ path })
+  // 다른 서버에 연결하는 중이면 초안은 그 서버의 것이다(`select`도 바꾸지 않는다)
+  if (path && !store.connecting) store.patch({ path })
   return store.connect()
 }
 
