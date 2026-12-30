@@ -128,7 +128,9 @@ function Card({
       toast.error(err instanceof Error ? err.message : String(err))
     }
   }
-  const action = t(`agent.action.${req.tool}` as MessageKey)
+  const servers = (req.servers?.length ?? 0) > 1 ? req.servers!.join(', ') : req.server
+  const action = t(`agent.step.${req.tool}` as MessageKey)
+  const risk = t(`agent.risk.${req.risk}` as MessageKey)
 
   return (
     <div
@@ -143,22 +145,30 @@ function Card({
       <div id={titleId} className="flex items-center gap-2 font-semibold">
         <Icon className={cn('h-4 w-4 shrink-0', danger && 'text-[var(--dg)]')} aria-hidden />
         <span className="min-w-0 flex-1 truncate">{action}</span>
-        {/* 색만으로 구분하지 않도록 단계 이름을 글자로도 적는다 */}
-        <span
-          className={cn(
-            'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
-            danger ? 'border-[var(--dg)] text-[var(--dg)]' : 'border-[var(--bd2)] text-[var(--mu)]'
-          )}
-        >
-          {t(`agent.risk.${req.risk}` as MessageKey)}
-        </span>
+        {/* 색만으로 구분하지 않도록 단계 이름을 글자로도 적는다. 제목이 이미 같은 말이면 되풀이하지 않는다 */}
+        {risk !== action && (
+          <span
+            className={cn(
+              'shrink-0 rounded-full border px-2 py-0.5 text-[11px]',
+              danger
+                ? 'border-[var(--dg)] text-[var(--dg)]'
+                : 'border-[var(--bd2)] text-[var(--mu)]'
+            )}
+          >
+            {risk}
+          </span>
+        )}
       </div>
       <p className="mono mt-1.5 break-all text-[11.5px] text-[var(--mu)]">
-        {t(`agent.approval.scope.${req.scope}` as MessageKey)}
-        {(req.servers?.length ?? 0) > 1
-          ? ` · ${t('agent.approval.server', { server: req.servers!.join(', ') })}`
-          : req.server && ` · ${t('agent.approval.server', { server: req.server })}`}
-        {req.sourceServer && ` · ${t('agent.approval.from', { server: req.sourceServer })}`}
+        {[
+          // 서버의 이름이 곧 위치를 말해 준다
+          (req.scope !== 'remote' || !servers) &&
+            t(`agent.approval.scope.${req.scope}` as MessageKey),
+          servers && t('agent.approval.server', { server: servers }),
+          req.sourceServer && t('agent.approval.from', { server: req.sourceServer })
+        ]
+          .filter(Boolean)
+          .join(' · ')}
       </p>
       <ul aria-label={t('agent.approval.paths')} className="mono mt-2 space-y-1 text-[11.5px]">
         {shown.map((p, i) => {

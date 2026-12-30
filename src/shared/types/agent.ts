@@ -95,11 +95,25 @@ export interface SessionGrant {
 /** 에이전트 구동기가 내는 이벤트(`agent:runner-event`) */
 export type RunnerEvent =
   | { type: 'state'; state: 'starting' | 'ready' | 'running' | 'stopped' | 'login-required' }
-  | { type: 'text'; text: string }
-  | { type: 'tool'; id: string; title?: string; status?: string }
+  /** `messageId`가 바뀌면 새 답이다(끼워 넣은 메시지에 답하기 시작할 때도 바뀐다) */
+  | { type: 'text'; text: string; messageId?: string }
+  /** `tool`은 우리 MCP 도구의 이름이고 `target`은 그 호출의 대상(경로)이다. 다른 도구에는 없다. */
+  | { type: 'tool'; id: string; title?: string; status?: string; tool?: string; target?: string }
+  | { type: 'options'; options: AgentOption[] }
   | { type: 'rejected'; title: string }
   /** 로그인 CLI가 출력한 한 줄(브라우저 주소나 기기 코드). 렌더러에는 `agent:login-output`으로 간다. */
   | { type: 'login-output'; line: string }
+
+/** 사용자가 고를 수 있는 세션 설정: 모델과 생각의 깊이뿐이다(권한 방식은 알리지 않는다, agent-experience E4) */
+export type AgentOptionKind = 'model' | 'effort'
+export interface AgentOption {
+  kind: AgentOptionKind
+  value: string
+  choices: Array<{ value: string; name: string; description?: string }>
+}
+
+/** 답하는 중에 끼워 넣기(`agent:steer`). 받지 못하면 렌더러가 턴이 끝난 뒤에 보낸다(E6). */
+export type AgentSteerResult = { ok: true } | { ok: false; code: 'NOT_DELIVERED' }
 
 export type AgentStartResult =
   | { ok: true }
@@ -155,6 +169,10 @@ export interface AgentChatState {
   state: Extract<RunnerEvent, { type: 'state' }>['state'] | null
   /** 응답 중인 턴이 있다 */
   running: boolean
+  /** 이 대화에 메시지를 보낸 적이 있다(미리 열어 두기만 한 대화가 아니다) */
+  used?: boolean
+  /** 열린 대화의 모델·깊이. 어댑터가 알리지 않으면 없다. */
+  options?: AgentOption[]
 }
 
 export interface RejectedFolder {

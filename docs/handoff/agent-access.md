@@ -27,7 +27,7 @@
 
 ## 2. 도구
 
-처음 12개는 이 문서의 K2가 정한 것이다. 그 뒤 13개는 내장 에이전트가 쓰려고 더했다(`builtin-agent.md` B14). 이 중 `local_*` 6개와 `get_ui_context`는 **내장 에이전트에게만** 등록하고(`builtinOnly`), 외부 에이전트는 나머지 18개를 본다. 외부 에이전트는 이미 로컬 파일을 직접 다루고, 앱 확인 장치가 없는 채널에 로컬 삭제와 읽기를 열지 않기 위해서다. 위험도는 `riskPolicy.ts`의 `RISK_OF` 한 곳에서 정한다.
+처음 12개는 이 문서의 K2가 정한 것이다. 그 뒤 15개는 내장 에이전트가 쓰려고 더했다(`builtin-agent.md` B14, `agent-experience.md` E1). 이 중 `local_*` 7개와 `get_ui_context`는 **내장 에이전트에게만** 등록하고(`builtinOnly`), 외부 에이전트는 나머지 19개를 본다. 외부 에이전트는 이미 로컬 파일을 직접 다루고, 앱 확인 장치가 없는 채널에 로컬 삭제와 읽기를 열지 않기 위해서다. 위험도는 `riskPolicy.ts`의 `RISK_OF` 한 곳에서 정한다.
 
 **외부 도구 계약의 변경(내장 에이전트 작업이 가져온 것).** 로컬 경로를 받는 모든 도구는 방향을 바꾸거나 폭이 없는 서식 문자(U+200B, U+200E·200F, U+202A~202E, U+2060~2064, U+2066~2069, U+FEFF)를 거절한다. 이 규칙은 외부 에이전트의 `upload`·`download`에도 적용된다. 글자를 잇는 ZWJ·ZWNJ는 받는다. 그 밖에 외부 에이전트의 동작은 바뀌지 않는다(로컬 경로 정책 `localPolicy.ts`는 내장 에이전트에게만 적용한다).
 
@@ -53,6 +53,8 @@
 | `local_read_text_file`   | uploads local files | (내장 전용) 로컬 텍스트 파일(UTF-8), 최대 256 KiB(`TEXT_READ_MAX_BYTES`)에서 잘라 `truncated`로 알림. 이진 파일은 `NOT_TEXT`. 내용이 모델로 나가므로 업로드 단계다. 구역(홈의 점 폴더·파일, `Library`, 앱 데이터, 시스템 폴더)은 `FORBIDDEN`(builtin-agent B19).                                      |
 | `read_text_file`         | read-only           | 원격 텍스트 파일, 같은 상한. 4 MiB가 넘는 파일은 받지 않고 `TOO_LARGE`(받다가 넘으면 그 연결을 닫고 다음 작업이 새로 로그인한다)                                                                                                                                                                      |
 | `search`                 | read-only           | 원격 폴더 아래 이름 검색(너비 우선, `maxDepth` 기본 5·최대 10, 폴더 500개, 결과 `limit`). `limitReached`·`unreadable`을 알림                                                                                                                                                                          |
+| `directory_size`         | read                | 원격 폴더 하나의 크기를 하위 폴더까지 잰다: 파일·폴더 수, 합계, 바로 아래 항목별 크기(큰 순 20개), 가장 큰 파일 10개. 링크는 따라가지 않는다. 폴더 수 상한이나 40초에서 멈추면 `limitReached`                                                                                                         |
+| `local_directory_size`   | read                | (내장 전용) 이 컴퓨터의 폴더를 같은 모양으로 잰다. 보호 구역은 빼고 그 수만 `protectedSkipped`로 알린다                                                                                                                                                                                               |
 | `copy_between_servers`   | uploads local files | 연결된 원격 서버 간 복사(RelayLane, 로컬 디스크를 거치지 않음). `overwrite`가 아니면 받는 쪽에 있는 파일은 건너뜀. `overwrite: true`면 덮어쓰기 단계. `server`가 없으면 다른 연결이 하나일 때 그것이 받는 쪽. batch id 반환                                                                           |
 | `cancel_jobs`            | changes state       | 전송·묶음·파일 작업 id를 취소(사용자가 시작한 것 포함). 모든 id가 `cancelled`·`notCancellable`(메인 연결로 도는 전송은 끝까지 돈다)·`finished`·`unknown` 중 한 곳에 나온다                                                                                                                            |
 | `retry_jobs`             | changes state       | 실패한 전송만 다시 시도(큐는 `failed`만 되살린다). 나머지는 사유와 함께 `skipped`, 모르는 id는 `unknown`. 다시 보내는 업로드·서버 간 복사가 있으면 덮어쓰기 단계, 다운로드만이면 쓰기 단계                                                                                                            |
@@ -77,7 +79,7 @@
 ## 5. 테스트
 
 남는 기능의 테스트만 남긴다. 기존 테스트 중 남는 기능을 검증하는 것은 ID를 그대로 두고, 지운 기능의 테스트는 지운다. 남는 테스트 ID를 이 절에 한 줄씩 적는다.
-필수로 남거나 새로 있어야 하는 검증: HTTP 경계(토큰 401, Host·Origin 403, 127.0.0.1 바인드, 포트 충돌, 켜고 끄기), 외부 에이전트의 `tools/list`가 정확히 18개(`TOOL_COUNT`)이고 어노테이션·설명 첫 줄이 위험도와 일치,
+필수로 남거나 새로 있어야 하는 검증: HTTP 경계(토큰 401, Host·Origin 403, 127.0.0.1 바인드, 포트 충돌, 켜고 끄기), 외부 에이전트의 `tools/list`가 정확히 19개(`TOOL_COUNT`)이고 어노테이션·설명 첫 줄이 위험도와 일치,
 비밀번호 비노출, 경로 검증, 다운로드 무덮어쓰기(배타적 생성 포함), 이름변경 무덮어쓰기, `connect`의 저장 서버 제한과 BUSY, `wait_for_jobs`, GUI 동기화(session·remoteChanged),
 `ftpb`의 발견·인자 변환·stdin·종료 코드·이미지 저장·죽은 pid, 빌드 산출물 단독 실행, 설정 섹션(토글·명령 복사·토큰 비표시).
 
@@ -90,7 +92,7 @@
 - **Test-232** — 토큰이 틀리면 401.
 - **Test-233** — `Host` 헤더가 localhost가 아니면 403.
 - **Test-234** — `Origin`이 외부 출처면 403.
-- **Test-235** — 올바른 토큰으로 SDK 클라이언트가 접속해 `tools/list`를 받으면 18개 도구가 있고, `[RISK: read-only]` 도구는 `readOnlyHint: true`·`destructiveHint: false`를 광고한다.
+- **Test-235** — 올바른 토큰으로 SDK 클라이언트가 접속해 `tools/list`를 받으면 19개 도구가 있고, `[RISK: read-only]` 도구는 `readOnlyHint: true`·`destructiveHint: false`를 광고한다.
 - **Test-236** — 서버는 `127.0.0.1`에만 바인드한다.
 - **Test-237** — 포트가 이미 사용 중이면 시작이 예외로 앱을 멈추지 않고 상태의 `error`에 사유가 담긴다.
 - **Test-238** — stop 후에는 접속이 거부되고, 켜고 끄기를 반복해도 누수 없이 다시 listen 된다.
@@ -107,7 +109,7 @@
 
 **도구(`mcpTools.test.ts`, `agentOps.test.ts`, `jobTracker.test.ts`, `thumbnailPreviews.test.ts`)**
 
-- **Test-450** — `tools/list`가 정확히 §2의 외부용 18개 도구이고, 각 어노테이션(`readOnlyHint`·`destructiveHint`·`idempotentHint`·`openWorldHint`)이 위험도와 일치한다(표 기반). `_meta`는 없다.
+- **Test-450** — `tools/list`가 정확히 §2의 외부용 19개 도구이고, 각 어노테이션(`readOnlyHint`·`destructiveHint`·`idempotentHint`·`openWorldHint`)이 위험도와 일치한다(표 기반). `_meta`는 없다.
 - **Test-451** — 모든 설명 첫 줄이 위험도 문구(K3)와 정확히 같고, 모든 설명과 서버 instructions가 원격 이름·내용을 신뢰할 수 없는 데이터라고 밝힌다. instructions는 앱이 묻지 않고 실행한다고 알린다.
 - **Test-239** — 미연결 상태에서 `list_directory`는 `NOT_CONNECTED` isError이고 `connect` 안내가 있으며 FTP에 닿지 않는다.
 - **Test-240** — `get_status`는 연결 상태·저장 서버 id·host·port·user를 주고, 결과 어디에도 `password` 키나 비밀번호 값이 없다.
@@ -125,7 +127,7 @@
 - **Test-297** — 목록 실패가 `FTP_SERVER_ERROR`(pyftpdlib의 501)면 부모 폴더로 경로를 확인하라고 안내한다.
 - **Test-689** — `modifiedFrom`·`modifiedTo`가 페이지를 나누기 전에 거른다: 날짜는 UTC 하루 전체, 시각은 Z·오프셋 포함, 양끝 포함, 시각 없는 항목은 뺀다. cursor는 조건을 담고, 없는 날짜·오프셋 없는 시각은 스키마 오류다.
 - **Test-460** — `AgentError` 코드가 `CODE: 메시지 다음 행동` isError로 바뀐다(`BUSY` → `wait_for_jobs` 안내 등).
-- **Test-461** — 저장된 비밀번호가 `tools/list`와 18개 도구의 어떤 결과·오류에도 나오지 않는다(연결에는 쓰인다).
+- **Test-461** — 저장된 비밀번호가 `tools/list`와 19개 도구의 어떤 결과·오류에도 나오지 않는다(연결에는 쓰인다).
 - **Test-615** — 원격 경로를 받는 모든 도구 입력이 `//x`·`/a/`·`/./a`·`/a/..`·`/a//b`·`/..`를 "Use a normalized absolute path"로 거절하고 서버에 닿지 않는다.
 - **Test-471** — 로컬 경로 입력의 상대경로·제어문자를 스키마에서 거절하고 디스크·FTP에 닿지 않는다.
 - **Test-617** — 로컬 경로의 `..` 세그먼트(`/`·`\` 모두)를 스키마에서 거절한다.

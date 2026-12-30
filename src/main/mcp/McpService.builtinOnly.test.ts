@@ -57,7 +57,7 @@ describe('McpService with the external switch off', () => {
   // covers: Test-1525
   it('serves the builtin agent while refusing the external token and publishing no discovery files', async () => {
     const { url, token } = await service.acquireBuiltin()
-    expect(await toolCount(url, token)).toBe(25)
+    expect(await toolCount(url, token)).toBe(27)
     expect(await toolCount(url, externalToken())).toBe('rejected')
     expect(service.getState().running).toBe(false)
     expect(existsSync(join(userData, 'agent'))).toBe(false)
@@ -67,11 +67,11 @@ describe('McpService with the external switch off', () => {
   it('keeps the server for the builtin agent when the external switch is turned off, and stops accepting the external token', async () => {
     await service.setEnabled(true)
     const { url, token } = await service.acquireBuiltin()
-    expect(await toolCount(url, externalToken())).toBe(18)
+    expect(await toolCount(url, externalToken())).toBe(19)
     expect(existsSync(join(userData, 'agent', 'token'))).toBe(true)
 
     await service.setEnabled(false)
-    expect(await toolCount(url, token)).toBe(25)
+    expect(await toolCount(url, token)).toBe(27)
     expect(await toolCount(url, externalToken())).toBe('rejected')
     expect(service.getState().running).toBe(false)
     expect(existsSync(join(userData, 'agent', 'token'))).toBe(false)
@@ -81,7 +81,7 @@ describe('McpService with the external switch off', () => {
   it('lets the external token in and publishes the discovery files once the switch is turned on later', async () => {
     const { url } = await service.acquireBuiltin()
     await service.setEnabled(true)
-    expect(await toolCount(url, externalToken())).toBe(18)
+    expect(await toolCount(url, externalToken())).toBe(19)
     expect(existsSync(join(userData, 'agent', 'token'))).toBe(true)
     expect(service.getState().running).toBe(true)
   })

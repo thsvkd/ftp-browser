@@ -54,7 +54,7 @@ describe('risk table', () => {
     expect(Object.keys(RISK_OF).sort()).toEqual([...all].sort())
     // 로컬 도구와 get_ui_context는 내장 에이전트에게만 보인다(D1): 외부 에이전트는 자기 셸이 있다
     const builtinOnly = all.filter((name) => name.startsWith('local_') || name === 'get_ui_context')
-    expect(builtinOnly).toHaveLength(7)
+    expect(builtinOnly).toHaveLength(8)
     expect(external.sort()).toEqual(all.filter((name) => !builtinOnly.includes(name)).sort())
 
     expect(riskOfTool('delete')).toBe('delete')

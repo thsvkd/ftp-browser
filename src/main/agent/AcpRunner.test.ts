@@ -42,6 +42,8 @@ vi.mock('fs', async (orig) => {
   return { ...m, writeFileSync: vi.fn(m.writeFileSync) }
 })
 
+/** 실제 하위 프로세스를 기다린다: 기본 1초는 느린 CI 러너(macOS Intel)가 프로세스를 띄우는 데 모자란다 */
+const waitFor = <T>(check: () => T | Promise<T>): Promise<T> => vi.waitFor(check, 10_000)
 const MOCK = fileURLToPath(new URL('./__fixtures__/mockAcpAgent.mjs', import.meta.url))
 const MCP = { url: 'http://127.0.0.1:47821/mcp', token: 'builtin-token-xyz' }
 
@@ -288,6 +290,151 @@ describe('AcpRunner permission requests', () => {
   })
 })
 
+describe('AcpRunner options', () => {
+  const sets = (): unknown[] =>
+    received()
+      .filter((m) => m.method === 'session/set_config_option')
+      .map((m) => m.params)
+
+  // covers: Test-1674
+  it('offers only the model and the effort, and starts Claude with Sonnet at medium effort', async () => {
+    const { runner, events } = make({ scenario: 'options' })
+    expect(await runner.start()).toEqual({ ok: true })
+    expect(sets()).toEqual([
+      { sessionId: 's1', configId: 'model', value: 'sonnet' },
+      { sessionId: 's1', configId: 'effort', value: 'medium' }
+    ])
+    const last = events.filter((e) => e.type === 'options').pop()
+    expect(last).toMatchObject({
+      options: [
+        {
+          kind: 'model',
+          value: 'sonnet',
+          choices: [{ value: 'default' }, { value: 'sonnet' }, {}]
+        },
+        { kind: 'effort', value: 'medium', choices: [{ value: 'low', name: 'LOW' }, {}] }
+      ]
+    })
+    expect(JSON.stringify(events)).not.toContain('bypassPermissions')
+  })
+
+  // covers: Test-1674
+  it('starts with the saved choice, never sends a value the agent does not know, and leaves Codex alone', async () => {
+    const saved = make({ scenario: 'options' })
+    await saved.runner.start({ model: 'haiku', effort: 'low' })
+    // haiku는 깊이 `low`를 알리지 않는다
+    expect(sets()).toEqual([{ sessionId: 's1', configId: 'model', value: 'haiku' }])
+    rmSync(log)
+    await make({ scenario: 'options' }).runner.start({ model: 'gone', effort: 'low' })
+    expect(sets()).toEqual([])
+    rmSync(log)
+    await make({ scenario: 'options', provider: 'codex' }).runner.start()
+    expect(sets()).toEqual([])
+  })
+
+  // covers: Test-1674
+  it('opens the conversation even when a setting cannot be applied', async () => {
+    const { runner } = make({ scenario: 'options-fail' })
+    expect(await runner.start()).toEqual({ ok: true })
+    expect(await runner.send('hi')).toMatchObject({ ok: true })
+  })
+
+  // covers: Test-1675
+  it('changes an offered value, and refuses anything else', async () => {
+    const { runner } = make({ scenario: 'options' })
+    await runner.start()
+    const changed = await runner.setOption('model', 'haiku')
+    expect(changed.map((o) => [o.kind, o.value])).toEqual([
+      ['model', 'haiku'],
+      ['effort', 'medium']
+    ])
+    await expect(runner.setOption('model', 'nope')).rejects.toThrow(/not offered/)
+    await expect(runner.setOption('mode' as never, 'bypassPermissions')).rejects.toThrow(
+      /not offered/
+    )
+    expect(sets()).toHaveLength(3)
+  })
+})
+
+describe('AcpRunner steering', () => {
+  // covers: Test-1676
+  it('hands a message to the running turn with what the user sees', async () => {
+    const { runner, events } = make({ scenario: 'steer' })
+    await runner.start()
+    const turn = runner.send('long job')
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
+    expect(await runner.steer('only the images', '<ui-context>{}</ui-context>')).toBe(true)
+    expect(first('_session/steering')?.params).toEqual({
+      sessionId: 's1',
+      prompt: [
+        { type: 'text', text: '<ui-context>{}</ui-context>' },
+        { type: 'text', text: 'only the images' }
+      ],
+      _meta: { steering: { idleBehavior: 'promptRequired' } }
+    })
+    await waitFor(() =>
+      expect(events).toContainEqual({ type: 'text', text: 'steered', messageId: 'm2' })
+    )
+    await runner.cancel()
+    await turn
+  })
+
+  // covers: Test-1676
+  it.each(['steer-idle', 'steer-fail', 'wait-cancel'])(
+    'reports a message the turn did not take (%s)',
+    async (scenario) => {
+      const { runner } = make({ scenario })
+      await runner.start()
+      expect(await runner.steer('no turn yet', null)).toBe(false)
+      const turn = runner.send('long job')
+      await waitFor(() => expect(first('session/prompt')).toBeDefined())
+      expect(await runner.steer('more', null)).toBe(false)
+      await runner.cancel()
+      // 중지한 턴에는 끼워 넣지 않는다
+      expect(await runner.steer('after stop', null)).toBe(false)
+      await turn
+      expect(received().filter((m) => m.method === '_session/steering')).toHaveLength(
+        scenario === 'wait-cancel' ? 0 : 1
+      )
+    }
+  )
+})
+
+describe('AcpRunner events', () => {
+  // covers: Test-1677
+  it.each([
+    [
+      'claude',
+      'tools-claude',
+      [
+        { id: 'c1', tool: 'list_directory' },
+        { id: 'c1', tool: undefined, target: '/photos' },
+        { id: 'c1', status: 'completed' },
+        { id: 'c2', title: 'other: read', tool: undefined, target: undefined }
+      ]
+    ],
+    [
+      'codex',
+      'tools-codex',
+      [
+        { id: 'x1', tool: 'rename', target: '/a → /b' },
+        { id: 'x2', title: 'other: read', tool: undefined, target: undefined }
+      ]
+    ]
+  ] as const)(
+    'names our own tool and what it acts on, and nothing for other tools (%s)',
+    async (provider, scenario, expected) => {
+      const { runner, events } = make({ provider, scenario })
+      await runner.start()
+      await runner.send('go')
+      const tools = events.filter((e) => e.type === 'tool')
+      expect(tools).toHaveLength(expected.length)
+      expected.forEach((e, i) => expect(tools[i]).toMatchObject(e))
+      expect(events).toContainEqual({ type: 'text', text: 'hello', messageId: 'm1' })
+    }
+  )
+})
+
 describe('AcpRunner stop', () => {
   // covers: Test-1424
   it('sends session/cancel to the agent and calls the app-wide stop', async () => {
@@ -295,7 +442,7 @@ describe('AcpRunner stop', () => {
     const { runner } = make({ scenario: 'wait-cancel', onStop })
     await runner.start()
     const turn = runner.send('long job')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toEqual({ ok: true, stopReason: 'cancelled' })
     expect(first('session/cancel')?.params).toEqual({ sessionId: 's1' })
@@ -309,7 +456,7 @@ describe('AcpRunner stop', () => {
     const { runner, procs } = make({ scenario: 'wait-cancel', onStop, onDead })
     await runner.start()
     const turn = runner.send('long job')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     procs[0].kill()
     expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
     expect(onDead).toHaveBeenCalledTimes(1)
@@ -326,7 +473,7 @@ describe('AcpRunner stop', () => {
     const { runner, events } = make()
     await runner.start()
     runner.dispose()
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
+    await waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
 })
@@ -425,6 +572,19 @@ describe('Codex launch', () => {
     expect(spawnAdapter).not.toHaveBeenCalled()
   })
 
+  // covers: Test-1682
+  it('takes back "starting" when the start fails before there is a process', async () => {
+    const { runner, events, mcp, spawnAdapter } = make()
+    mcp.mockRejectedValueOnce(new Error('The port is taken.'))
+    expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
+    expect(spawnAdapter).not.toHaveBeenCalled()
+    const states = (): unknown[] => events.flatMap((e) => (e.type === 'state' ? [e.state] : []))
+    expect(states()).toEqual(['starting', 'stopped'])
+    // 한 번만 알리고, 다시 시작할 수 있다
+    runner.dispose()
+    expect(states()).toEqual(['starting', 'stopped'])
+  })
+
   it('keeps the Claude launch away from Codex variables', () => {
     const { env } = buildLaunch('claude', '/bin/claude', dir)
     expect(env.CLAUDE_CODE_EXECUTABLE).toBe('/bin/claude')
@@ -438,7 +598,7 @@ describe('AcpRunner late and foreign permission requests', () => {
     const { runner } = make({ scenario: 'late-perm' })
     await runner.start()
     const turn = runner.send('go')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     await turn
     expect(first('permission-outcome')?.outcome).toEqual({ outcome: 'cancelled' })
@@ -458,7 +618,7 @@ describe('AcpRunner lifecycle limits', () => {
   it('gives up on an adapter that never answers initialize', async () => {
     const { runner, events } = make({ scenario: 'hang-init', startTimeoutMs: 300 })
     expect(await runner.start()).toMatchObject({ ok: false, code: 'START_FAILED' })
-    await vi.waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
+    await waitFor(() => expect(events).toContainEqual({ type: 'state', state: 'stopped' }))
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
 
@@ -467,7 +627,7 @@ describe('AcpRunner lifecycle limits', () => {
     const { runner } = make({ scenario: 'ignore-cancel', cancelGraceMs: 300 })
     await runner.start()
     const turn = runner.send('long')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toMatchObject({ ok: false, code: 'ERROR' })
     expect(await runner.send('again')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
@@ -501,7 +661,7 @@ describe('AcpRunner lifecycle limits', () => {
     })
     await runner.start()
     const turn = runner.send('long')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     await turn
     expect(seen).toEqual([false])
@@ -528,7 +688,7 @@ describe('AcpRunner stale events and races', () => {
     const { runner, events, procs } = make()
     await runner.start()
     procs[0].kill()
-    await vi.waitFor(() => expect(stopped(events)).toBe(1))
+    await waitFor(() => expect(stopped(events)).toBe(1))
     expect(await runner.start()).toEqual({ ok: true })
     procs[0].emit('exit', 0, null)
     expect(await runner.send('hi')).toEqual({ ok: true, stopReason: 'end_turn' })
@@ -551,10 +711,10 @@ describe('AcpRunner stale events and races', () => {
   it('closes the adapter when dispose() comes while session/new is pending', async () => {
     const { runner, events, procs } = make({ scenario: 'slow-new' })
     const started = runner.start()
-    await vi.waitFor(() => expect(first('session/new')).toBeDefined())
+    await waitFor(() => expect(first('session/new')).toBeDefined())
     runner.dispose()
     expect(await started).toMatchObject({ ok: false, code: 'START_FAILED' })
-    await vi.waitFor(() => expect(procs[0].exitCode ?? procs[0].signalCode).not.toBeNull())
+    await waitFor(() => expect(procs[0].exitCode ?? procs[0].signalCode).not.toBeNull())
     expect(stopped(events)).toBe(1)
     expect(await runner.send('x')).toMatchObject({ ok: false, code: 'NOT_RUNNING' })
   })
@@ -717,7 +877,7 @@ describe('AcpRunner stale events and races', () => {
     const { runner } = make({ scenario: 'cancel-then-slow', cancelGraceMs: 250 })
     await runner.start()
     const turn = runner.send('one')
-    await vi.waitFor(() => expect(first('session/prompt')).toBeDefined())
+    await waitFor(() => expect(first('session/prompt')).toBeDefined())
     await runner.cancel()
     expect(await turn).toEqual({ ok: true, stopReason: 'cancelled' })
     // 새 턴이 유예 시간보다 오래 걸려도 이전 중지의 타이머가 세션을 끊지 않는다

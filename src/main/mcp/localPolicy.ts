@@ -383,6 +383,7 @@ export function skippingFs(
 /** 도구마다 로컬 경로를 받는 인자와 그것이 거치는 검사. 분류가 파일 시스템을 만지기 전에 같은 검사를 먼저 한다. */
 const LOCAL_ARGS: Record<string, Array<[string, GuardMode]>> = {
   local_list_directory: [['path', 'plain']],
+  local_directory_size: [['path', 'plain']],
   local_create_directory: [['path', 'dest']],
   local_rename: [
     ['from', 'source'],

@@ -17,6 +17,8 @@ export interface AgentApi {
   /** 지금 구독 중인 이벤트 처리기의 수 */
   listening: () => number
   calls: (channel: string) => unknown[][]
+  /** 보낸 메시지의 글만(`agent:send`, `agent:steer`는 쓴 때의 화면도 함께 보낸다) */
+  texts: (channel: string) => unknown[][]
 }
 
 /**
@@ -43,7 +45,8 @@ export function stubAgentApi(replies: Record<string, unknown> = {}): AgentApi {
     invoke,
     emit: (channel, payload) => listeners.get(channel)?.forEach((cb) => cb(payload)),
     listening: () => [...listeners.values()].reduce((n, set) => n + set.size, 0),
-    calls: (channel) => invokeCalls(invoke, channel)
+    calls: (channel) => invokeCalls(invoke, channel),
+    texts: (channel) => invokeCalls(invoke, channel).map(([text]) => [text])
   }
 }
 

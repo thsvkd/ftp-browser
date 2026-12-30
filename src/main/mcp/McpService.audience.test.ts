@@ -10,7 +10,7 @@ import { createMcpToolServer } from './mcpTools'
 import { createApprovalGate } from './approvalGate'
 import { createHarness } from './__fixtures__/agentHarness'
 
-const EXTERNAL_TOOLS = 18
+const EXTERNAL_TOOLS = 19
 const BUILTIN_ONLY = ['get_ui_context', 'local_list_directory', 'local_read_text_file']
 
 let db: Database.Database
@@ -90,7 +90,7 @@ describe('McpService audience', () => {
   it('gives the builtin token every tool and an external token only the external ones', async () => {
     const builtin = await namesFor(service.builtinToken())
     const external = await namesFor(externalToken())
-    expect(builtin).toHaveLength(EXTERNAL_TOOLS + 7)
+    expect(builtin).toHaveLength(EXTERNAL_TOOLS + 8)
     expect(builtin).toEqual(expect.arrayContaining(BUILTIN_ONLY))
     expect(external).toHaveLength(EXTERNAL_TOOLS)
     for (const name of external) {

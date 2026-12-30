@@ -41,3 +41,21 @@ export function createUiContextStore(
       current && (current.tabs ? { ...current, tabs: current.tabs.filter(verified) } : current)
   }
 }
+
+/** 메시지에 붙이는 선택 항목의 수(전체 수는 함께 알린다) */
+const PROMPT_SELECTION = 20
+
+/**
+ * 사용자의 메시지 앞에 붙이는 화면 정보(agent-experience E3). 이 덕분에 모델이 `get_ui_context`를 먼저 부르지
+ * 않는다. 파일 이름에 든 `</ui-context>`가 블록을 닫지 못하게 `<`를 이스케이프한다.
+ */
+export function uiContextBlock(context: UiContext | undefined): string | null {
+  if (!context) return null
+  const { active, selection } = context
+  const data = {
+    active,
+    selection: selection.slice(0, PROMPT_SELECTION),
+    selected: selection.length < MAX_SELECTION ? selection.length : `${MAX_SELECTION} or more`
+  }
+  return `<ui-context>${JSON.stringify(data).replace(/</g, '\\u003c')}</ui-context>`
+}
