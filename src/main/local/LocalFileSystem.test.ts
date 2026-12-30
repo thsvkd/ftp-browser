@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import type { WriteStream } from 'fs'
 import fs from 'fs/promises'
 import os from 'os'
 import path from 'path'
@@ -8,6 +9,20 @@ import path from 'path'
 vi.mock('electron', () => ({
   app: { getPath: vi.fn(() => os.tmpdir()) }
 }))
+
+// 닫을 때에야 오류를 알리는 볼륨(NFS·SMB의 용량 초과)을 흉내 낸다
+const failClose = vi.hoisted(() => ({ on: false }))
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>()
+  const close = (fd: number, done: (err: Error | null) => void): void =>
+    actual.close(fd, () => done(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })))
+  const createWriteStream = (file: string, options: object): WriteStream =>
+    actual.createWriteStream(file, {
+      ...options,
+      ...(failClose.on ? { fs: { ...actual, close } } : {})
+    })
+  return { ...actual, default: { ...actual, createWriteStream }, createWriteStream }
+})
 
 import { LocalFileSystem } from './LocalFileSystem'
 
@@ -137,6 +152,83 @@ describe('LocalFileSystem', () => {
 
       await expect(fs.access(dest)).rejects.toThrow()
     })
+
+    it('keeps the file it was told to overwrite when the copy is cancelled or fails', async () => {
+      // covers: Test-1651
+      const src = path.join(tmpDir, 'big.bin')
+      const dest = path.join(tmpDir, 'mine.bin')
+      await fs.writeFile(src, Buffer.alloc(512 * 1024, 1))
+      await fs.writeFile(dest, 'mine')
+
+      const copy = (from: string, cancel: boolean): Promise<void> =>
+        localFs.copyFileWithProgress(
+          from,
+          dest,
+          () => undefined,
+          () => cancel
+        )
+      await expect(copy(src, true)).rejects.toThrow('cancelled')
+      expect(await fs.readFile(dest, 'utf8')).toBe('mine')
+      await expect(copy(path.join(tmpDir, 'missing.bin'), false)).rejects.toThrow('ENOENT')
+      expect(await fs.readFile(dest, 'utf8')).toBe('mine')
+      // 받다 만 임시 파일도 남기지 않는다
+      expect((await fs.readdir(tmpDir)).sort()).toEqual(['big.bin', 'mine.bin'])
+
+      await copy(src, false)
+      expect((await fs.stat(dest)).size).toBe(512 * 1024)
+      expect((await fs.readdir(tmpDir)).sort()).toEqual(['big.bin', 'mine.bin'])
+    })
+
+    it('fails and keeps the target when the volume reports the error only on close', async () => {
+      // covers: Test-1693
+      const src = path.join(tmpDir, 'src.txt')
+      const dest = path.join(tmpDir, 'mine.txt')
+      await fs.writeFile(src, 'new')
+      await fs.writeFile(dest, 'mine')
+      failClose.on = true
+      try {
+        await expect(
+          localFs.copyFileWithProgress(
+            src,
+            dest,
+            () => undefined,
+            () => false
+          )
+        ).rejects.toThrow('ENOSPC')
+      } finally {
+        failClose.on = false
+      }
+      expect(await fs.readFile(dest, 'utf8')).toBe('mine')
+      expect((await fs.readdir(tmpDir)).sort()).toEqual(['mine.txt', 'src.txt'])
+    })
+
+    it.skipIf(process.platform === 'win32')(
+      'writes through a link to a file and leaves a read-only file alone',
+      async () => {
+        // covers: Test-1652
+        const src = path.join(tmpDir, 'src.txt')
+        const real = path.join(tmpDir, 'real.txt')
+        const link = path.join(tmpDir, 'link.txt')
+        await fs.writeFile(src, 'new')
+        await fs.writeFile(real, 'old')
+        await fs.symlink(real, link)
+        const copy = (dest: string): Promise<void> =>
+          localFs.copyFileWithProgress(
+            src,
+            dest,
+            () => undefined,
+            () => false
+          )
+        await copy(link)
+        expect((await fs.lstat(link)).isSymbolicLink()).toBe(true)
+        expect(await fs.readFile(real, 'utf8')).toBe('new')
+
+        await fs.writeFile(real, 'locked')
+        await fs.chmod(real, 0o444)
+        await expect(copy(real)).rejects.toThrow('EACCES')
+        expect(await fs.readFile(real, 'utf8')).toBe('locked')
+      }
+    )
   })
 
   describe('delete', () => {

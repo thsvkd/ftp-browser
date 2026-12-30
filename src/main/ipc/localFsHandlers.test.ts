@@ -299,6 +299,35 @@ describe('localFsHandlers', () => {
       expect(await fs.readFile(file, 'utf8')).toBe('keep me')
     })
 
+    it.skipIf(process.platform === 'win32')(
+      'refuses to copy or move items onto themselves through a linked folder or a hard link',
+      async () => {
+        // covers: Test-1653
+        registerLocalFsHandlers({} as BrowserWindow, operations(false))
+        const real = path.join(tmpDir, 'real')
+        const link = path.join(tmpDir, 'link')
+        await fs.mkdir(path.join(real, 'dir', 'empty'), { recursive: true })
+        await fs.symlink(real, link)
+        await fs.writeFile(path.join(real, 'a.txt'), 'keep me')
+        await fs.writeFile(path.join(real, 'dir', 'b.txt'), 'keep me')
+        await fs.link(path.join(real, 'a.txt'), path.join(real, 'hard.txt'))
+
+        const run = (src: string, dest: string, name: string, move: boolean): Promise<unknown> =>
+          handler('local:copyFiles')(null, [path.join(real, src)], dest, [name], move)
+        for (const move of [false, true]) {
+          // 빈 폴더는 이동일 때만 다룬다(F17)
+          for (const src of ['a.txt', 'dir', ...(move ? ['dir/empty'] : [])]) {
+            const dest = path.join(link, path.dirname(src))
+            expect(await run(src, dest, path.basename(src), move)).toMatchObject({ success: false })
+          }
+          expect(await run('a.txt', real, 'hard.txt', move)).toMatchObject({ success: false })
+        }
+        expect(await fs.readFile(path.join(real, 'a.txt'), 'utf8')).toBe('keep me')
+        expect(await fs.readFile(path.join(real, 'dir', 'b.txt'), 'utf8')).toBe('keep me')
+        expect(await fs.readdir(path.join(real, 'dir'))).toEqual(['b.txt', 'empty'])
+      }
+    )
+
     it('checks copy names by the platform rule', () => {
       // covers: Test-841
       for (const name of ['a b.txt', 'report 10:30.txt', 'a\\b']) {

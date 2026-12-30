@@ -1,5 +1,4 @@
-import { EventEmitter } from 'events'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs'
 import { homedir, tmpdir } from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,7 +20,6 @@ import { createUiContextStore } from '../mcp/uiContext'
 import {
   ALLOWED_FOLDERS_KEY,
   createEventFilter,
-  endChatWhenWindowCloses,
   registerAgentChatHandlers,
   type AgentChat
 } from './agentChatHandlers'
@@ -608,36 +606,9 @@ describe('registerAgentChatHandlers', () => {
 
   describe('window closing', () => {
     // covers: Test-1605
-    it('ends the chat when any window closes: the first one and one made later (macOS activate)', async () => {
-      const app = new EventEmitter()
-      const first = new EventEmitter()
-      endChatWhenWindowCloses(app as never, [first as never], chat.end)
-      const openCard = async (path: string): Promise<{ run: Promise<unknown> }> => {
-        await data('agent:start', 'claude')
-        const run = gate.authorize({
-          tool: 'delete',
-          input: { paths: [path] },
-          deps: undefined as never,
-          classify: async () => 'delete'
-        })
-        run.catch(() => undefined)
-        await settle()
-        return { run }
-      }
-
-      const { run: one } = await openCard('/a')
-      first.emit('closed')
-      await expect(one).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
-      expect(service.end).toHaveBeenCalledWith('claude')
-
-      service.end.mockClear()
-      const later = new EventEmitter()
-      app.emit('browser-window-created', {}, later)
-      const { run: two } = await openCard('/b')
-      later.emit('closed')
-      await expect(two).rejects.toMatchObject({ code: 'STOPPED_BY_USER' })
-      expect(service.end).toHaveBeenCalledWith('claude')
-      expect(await data('agent:approval-pending')).toEqual([])
+    it('main ends the chat when its window is closed, also when macOS only hides it', () => {
+      const main = readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf-8')
+      expect(main).toContain("win.on('close', agentChat.end)")
     })
 
     // covers: Test-1633
@@ -655,7 +626,7 @@ describe('registerAgentChatHandlers', () => {
     })
 
     // covers: Test-1609
-    it('forgets the tabs and the conversation state of the closed window, and cancels a sign-in', async () => {
+    it('forgets the conversation state and cancels a sign-in, but keeps the tabs of the hidden window', async () => {
       const opened = tmp()
       listed.add(opened)
       await data('agent:ui-context', {
@@ -679,14 +650,14 @@ describe('registerAgentChatHandlers', () => {
       expect(signal?.aborted).toBe(false)
 
       chat.end()
-      expect(uiContext.get()).toBeUndefined()
+      expect(uiContext.get()?.tabs).toHaveLength(1)
       expect(await data('agent:state')).toEqual({ provider: null, state: null, running: false })
       expect(signal?.aborted).toBe(true)
       expect(await login).toEqual({ success: true, data: { login: 'unknown', cancelled: true } })
     })
 
     // covers: Test-1582
-    it('ends the conversation and the waiting cards, and keeps serving a window made later', async () => {
+    it('ends the conversation and the waiting cards, and keeps serving the window shown again', async () => {
       await data('agent:start', 'claude')
       const run = gate.authorize({
         tool: 'delete',
@@ -701,7 +672,7 @@ describe('registerAgentChatHandlers', () => {
       expect(service.end).toHaveBeenCalledWith('claude')
       expect(await data('agent:approval-pending')).toEqual([])
 
-      // 다시 만든 창에도 이벤트가 간다
+      // 다시 연 창에도 이벤트가 간다
       sent.length = 0
       const again = gate.authorize({
         tool: 'delete',

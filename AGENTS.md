@@ -206,9 +206,9 @@ token and wait for the user's approval (`approvalGate.ts`, below).
   validated by `localGuard` with the tab-folder rule: under the home folder or an external volume,
   saves applied one at a time) and tab locations (`agent:ui-context`; local paths must be absolute;
   a local tab folder counts as allowed only when `LocalFileSystem.wasListed`, a guard against
-  renderer bugs that assumes an uncompromised renderer). A closing window, including one recreated
-  by macOS `activate`, ends the chat, sign-in, waiting cards and the reported tabs
-  (`endChatWhenWindowCloses`). The spec's B20 tables are the channel list (19 channels;
+  renderer bugs that assumes an uncompromised renderer). Closing the window ends the chat, sign-in
+  and waiting cards, also on macOS where it is only hidden (`windowLifecycle.ts`: every IPC handler
+  is bound to that one window, so never create a second one). The spec's B20 tables are the channel list (19 channels;
   `agent:logout` came with 4b). Test numbers 1572–1585, 1605–1611 and 1633 (`agent:ui-context` takes null to forget the tabs).
 - Built-in agent UI (phase 4b, spec §6 step 4): `components/agent/` plus one zustand store
   (`stores/useAgentStore.ts`, `connectAgentBridge()` subscribes the three events and restores

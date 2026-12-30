@@ -1,5 +1,5 @@
 import { ipcMain, dialog, app, BrowserWindow } from 'electron'
-import { stat, mkdir, access, readFile, rmdir } from 'fs/promises'
+import { stat, mkdir, access, readFile, realpath, rmdir } from 'fs/promises'
 import { basename, join, dirname, extname, resolve, sep } from 'path'
 import { LocalFileSystem } from '../local/LocalFileSystem'
 import { OperationManager } from '../operation/OperationManager'
@@ -85,10 +85,17 @@ export function isSafeCopyName(name: string, platform: string): boolean {
   return name !== '' && name !== '.' && name !== '..' && !name.includes('/')
 }
 
-/** 같은 파일인지. Windows·macOS 파일 시스템은 기본으로 대소문자를 가리지 않는다. */
-function samePath(a: string, b: string): boolean {
-  const fold = process.platform === 'win32' || process.platform === 'darwin'
-  return fold ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
+/**
+ * 이미 있는 `dest`가 `src`와 같은 파일·폴더인지. 경로 글자가 아니라 장치와 inode로 견준다: 링크로 연 폴더,
+ * 하드 링크, 대소문자만 다른 경로도 같은 파일이다. 이동이면 복사 뒤 원본을 지우므로 놓치면 파일이 사라진다.
+ */
+async function sameFile(src: string, dest: string): Promise<boolean> {
+  const there = await stat(dest, { bigint: true }).catch(() => null)
+  if (!there) return false
+  const from = await stat(src, { bigint: true })
+  // 파일 번호를 주지 않는 볼륨(일부 네트워크 드라이브)에서는 실제 경로로 견준다
+  if (from.ino === 0n) return (await realpath(src)) === (await realpath(dest))
+  return from.dev === there.dev && from.ino === there.ino
 }
 
 export function registerLocalFsHandlers(
@@ -270,9 +277,10 @@ export function registerLocalFsHandlers(
             work.push({ src, dest: join(destDir, name), size: st.size })
           }
         }
-        // 자기 위에 복사하면 쓰기 스트림이 원본을 먼저 비운다.
-        const self = [...work, ...emptyDirs].find((w) => samePath(w.src, w.dest))
-        if (self) throw new Error(`Source and destination are the same file: ${self.src}`)
+        for (const w of [...work, ...emptyDirs]) {
+          if (await sameFile(w.src, w.dest))
+            throw new Error(`Source and destination are the same file: ${w.src}`)
+        }
       } catch (err) {
         return ipcError(err)
       }

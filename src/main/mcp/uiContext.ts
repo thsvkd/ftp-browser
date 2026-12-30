@@ -16,7 +16,7 @@ const MAX_SELECTION = 100
 export interface UiContextStore {
   set(context: UiContext): void
   get(): UiContext | undefined
-  /** 창이 닫힐 때: 그 창의 탭과 선택을 잊는다 */
+  /** 활성 탭이 없다는 보고(`agent:ui-context`의 null)를 받으면 마지막 탭과 선택을 잊는다 */
   clear(): void
 }
 

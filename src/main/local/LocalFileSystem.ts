@@ -1,8 +1,9 @@
 import fs from 'fs/promises'
-import { createReadStream, createWriteStream } from 'fs'
+import { constants, createReadStream, createWriteStream } from 'fs'
 import path from 'path'
 import { app } from 'electron'
 import { isImageFile } from '@shared/constants'
+import { movePartialIntoPlace, partialPathFor } from '../utils/partialFile'
 import type { LocalFileEntry, LocalListResult } from '@shared/types/local'
 
 /** 같은 폴더인지 비교하는 키: Windows·macOS 파일 시스템은 기본으로 대소문자를 가리지 않는다 */
@@ -168,7 +169,10 @@ export class LocalFileSystem {
   /**
    * Stream-copy a single file, reporting each read chunk's length so callers can
    * accumulate byte progress. Polls `shouldCancel` between chunks; on cancel it
-   * removes the partial destination and throws an error tagged `cancelled`.
+   * throws an error tagged `cancelled`.
+   *
+   * Writes to a sibling partial file that replaces `dest` only once complete, so
+   * a cancelled or failed copy leaves the file already there untouched.
    */
   async copyFileWithProgress(
     src: string,
@@ -176,8 +180,21 @@ export class LocalFileSystem {
     onBytes: (chunkLength: number) => void,
     shouldCancel: () => boolean
   ): Promise<void> {
+    // Renaming over a link would replace the link, and renaming ignores the
+    // target's read-only bit; writing in place did neither.
+    const target = await fs.realpath(dest).catch(() => null)
+    if (target) await fs.access(target, constants.W_OK)
+    const finalPath = target ?? dest
+    const partPath = partialPathFor(finalPath)
     const readStream = createReadStream(src)
-    const writeStream = createWriteStream(dest)
+    const writeStream = createWriteStream(partPath, { flags: 'wx' })
+    // Wait for the write handle to fully close before removing the file: on
+    // Windows that fails while the descriptor is still open.
+    const writeClosed = async (): Promise<void> => {
+      if (!writeStream.closed) {
+        await new Promise<void>((resolve) => writeStream.once('close', () => resolve()))
+      }
+    }
     try {
       await new Promise<void>((resolve, reject) => {
         const fail = (err: Error): void => {
@@ -195,17 +212,16 @@ export class LocalFileSystem {
         })
         readStream.on('error', fail)
         writeStream.on('error', fail)
-        writeStream.on('finish', () => resolve())
+        // Not on 'finish': a network volume may report a full disk only when the
+        // file closes, and the partial must not replace anything then.
+        writeStream.on('close', () => resolve())
 
         readStream.pipe(writeStream)
       })
+      await movePartialIntoPlace(partPath, finalPath)
     } catch (err) {
-      // Wait for the write handle to fully close before removing the partial
-      // file — on Windows `fs.rm` fails while the descriptor is still open.
-      if (!writeStream.closed) {
-        await new Promise<void>((resolve) => writeStream.once('close', () => resolve()))
-      }
-      await fs.rm(dest, { force: true }).catch(() => undefined)
+      await writeClosed()
+      await fs.rm(partPath, { force: true }).catch(() => undefined)
       throw err
     }
   }
